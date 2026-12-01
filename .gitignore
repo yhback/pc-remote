@@ -1,0 +1,7 @@
+/target
+/tools
+/dist
+/target-*/
+
+/skylane-server/
+/로그인정보.txt
