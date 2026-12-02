@@ -1283,6 +1283,17 @@ impl InputPoller {
         // 전체 화면에서 가로챈 시스템 키(Windows 키, Alt+Tab 등).
         for (vk, d) in win::take_grabbed_keys() {
             self.grabbed[vk as usize] = d;
+            // 한/영 키를 원격에 누르기 전에, 원격에 눌린 채로 가 있는 수식 키를 뗀다(Ctrl+한/영처럼 수식 키와 함께 가면
+            // 원격 입력기가 한/영을 안 바꿀 수 있다). Ctrl+한/영으로 누르던 버릇대로 눌러도 원격 한/영이 바뀐다.
+            if vk == 0x15 && d {
+                let ups = self.modifier_ups();
+                if !ups.is_empty() {
+                    win::keylog(format!("한/영 키를 원격으로 보내기 전에 원격 수식 키 떼기 {}", ime_release_note(&ups)));
+                }
+                for ev in ups {
+                    self.emit(tx, ev);
+                }
+            }
             self.emit(tx, InputEvent::Key { vk, down: d, ext: win::ime_ext(vk) });
         }
         // 전체 화면에서 훅이 가로챈 '원격 바탕화면', '원격 창 전환' 단축키.
@@ -1327,8 +1338,9 @@ impl InputPoller {
             }
             self.keys[vk as usize] = d;
             if d {
-                // 원격 한/영 전환(기본 Ctrl+한/영). 보통은 키보드 훅이 먼저 가로채 여기에 오지 않는다(훅이 못 받은 경우의 대비).
-                // 한/영 키 혼자는 이 PC의 입력기가 이미 썼으므로 원격에는 보내지 않는다(보내면 두 PC가 함께 바뀜다).
+                // 원격 한/영 전환. 보통은 키보드 훅이 먼저 가로채 여기에 오지 않는다(훅이 못 받은 경우의 대비).
+                // 기본(한/영 키 하나)이면 `Pass`라 아래에서 한/영 키를 그대로 원격에 보낸다. 조합(Ctrl+한/영 등)으로 정했으면
+                // 한/영 키 혼자는 이 PC의 입력기가 이미 썼으므로 원격에는 보내지 않는다(보내면 두 PC가 함께 바뀐다).
                 match ime_route(crate::hotkey::pack_state(vk, ctrl, alt, shift, win), ime_combo) {
                     ImeRoute::Pass => {}
                     route => {
@@ -1396,14 +1408,21 @@ impl InputPoller {
     /// 되면 한/영이 안 바뀔 수 있다) 한/영 키를 눌렀다 뗄다. 뗄 수식 키는 다시 누르지 않는다(원격용 단축키와 같다).
     /// `keys`, `grabbed`는 그대로 두어 사용자가 수식 키를 뗄 때 떼기가 한 번 더 가고(해롭지 않다) `release_all` 흐름도 그대로다.
     fn ime_toggle_events(&self, ext: bool) -> Vec<InputEvent> {
+        let mut evs = self.modifier_ups();
+        evs.push(InputEvent::Key { vk: 0x15, down: true, ext });
+        evs.push(InputEvent::Key { vk: 0x15, down: false, ext });
+        evs
+    }
+
+    /// 원격에 눌린 채로 가 있는 Shift/Ctrl/Alt/Win(보낸 것 `keys`, 가로챈 것 `grabbed`)을 떼는 키 사건.
+    /// 한/영 키를 원격에 보내기 바로 전에 쓴다. 눌림 추적은 건드리지 않는다.
+    fn modifier_ups(&self) -> Vec<InputEvent> {
         let mut evs = Vec::new();
         for v in [0xA0u8, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C] {
             if self.keys[v as usize] || self.grabbed[v as usize] {
                 evs.push(InputEvent::Key { vk: v, down: false, ext: false });
             }
         }
-        evs.push(InputEvent::Key { vk: 0x15, down: true, ext });
-        evs.push(InputEvent::Key { vk: 0x15, down: false, ext });
         evs
     }
 
@@ -1677,12 +1696,12 @@ mod logic {
         Toggle,
         /// 한/영 키지만 이 PC가 쓴다(원격에는 보내지 않는다).
         Local,
-        /// 이전 방식의 한/영 키이거나 다른 키: 원래대로 처리한다.
+        /// 한/영 키 하나로 정했을 때(기본)의 한/영 키이거나 다른 키: 원래대로 처리한다(한/영 키는 그대로 원격으로 간다).
         Pass,
     }
 
-    /// 기본(Ctrl+한/영): Ctrl+한/영은 `Toggle`, 한/영 키 혼자는 `Local`. 한/영 하나로 정했으면(이전 방식) 한/영은 모두 `Pass`.
-    /// 없음(0)이면 한/영은 늘 `Local`. 한/영이 아닌 조합(예: Ctrl+Shift+Space)도 정할 수 있다.
+    /// 기본(한/영 키 하나)이면 한/영은 모두 `Pass`(훅이 가로채 그대로 원격에 보낸다). 조합(예: Ctrl+한/영)으로 정했으면
+    /// 그 조합은 `Toggle`, 한/영 키 혼자는 `Local`. 없음(0)이면 한/영은 늘 `Local`. 한/영이 아닌 조합(예: Ctrl+Shift+Space)도 정할 수 있다.
     pub fn ime_route(state: u32, combo: u32) -> ImeRoute {
         let alone = crate::hotkey::ime_alone_pack();
         if combo == alone {
@@ -2521,7 +2540,7 @@ mod win {
     // (한/영 키가 오른쪽 Alt 자리에 있는 한글 자판은 확장 키다. 원격 PC에도 같은 모양으로 넣는다).
     static IME_SEND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static IME_EXT: [std::sync::atomic::AtomicBool; 2] = [const { std::sync::atomic::AtomicBool::new(false) }; 2];
-    // 설정의 '원격 PC 한/영 전환' 키(`Hotkey::pack`, 0이면 없음). 기본 Ctrl+한/영. 훅 스레드가 `logic::ime_route`로 판단한다.
+    // 설정의 '원격 PC 한/영 전환' 키(`Hotkey::pack`, 0이면 없음). 기본은 한/영 키 하나. 훅 스레드가 `logic::ime_route`로 판단한다.
     static IME_COMBO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     /// `GRAB_MACRO`에 넣는 '원격 한/영 전환' 사건 번호(0~2는 원격용 단축키).
     pub const MACRO_IME: u8 = 3;
@@ -2529,7 +2548,7 @@ mod win {
     /// 훅이 가로챌 '원격 한/영 전환' 키를 정한다(0이면 없음).
     pub fn set_ime_combo(v: u32) {
         if IME_COMBO.swap(v, std::sync::atomic::Ordering::SeqCst) != v {
-            keylog(format!("원격 한/영 전환 키: 0x{v:04X} (한/영 하나=이전 방식 {})", v == crate::hotkey::ime_alone_pack()));
+            keylog(format!("원격 한/영 전환 키: 0x{v:04X} (한/영 키 하나로 원격={})", v == crate::hotkey::ime_alone_pack()));
         }
     }
 
@@ -2940,7 +2959,7 @@ mod win {
                         return LRESULT(1);
                     }
                 }
-                // 원격 한/영 전환(기본 Ctrl+한/영): 원격 화면 창이 앞이면(창 모드, 전체 화면 모두) 이 PC가 못 쓰게 막고
+                // 원격 한/영 전환을 조합(Ctrl+한/영 등)으로 정한 경우: 원격 화면 창이 앞이면(창 모드, 전체 화면 모두) 이 PC가 못 쓰게 막고
                 // 원격 PC에 '한/영 전환'을 보낸다(`run_macro`가 원격의 Ctrl을 먼저 떼고 한/영만 누른다). 누르고 있는 동안 반복해
                 // 들어오는 누름은 막기만 하고, 뗄 때는 위의 `MACRO_HELD`가 막는다. 앞이 아니면 아무것도 가로채지 않는다.
                 let combo = IME_COMBO.load(std::sync::atomic::Ordering::SeqCst);
@@ -2975,7 +2994,7 @@ mod win {
                 // 한/영(0x15), 한자(0x19): 원격 화면 창이 앞에 있으면(창 모드, 전체 화면 모두) 이 PC의 입력기가 바꾸지 못하게 막고
                 // 원격 PC로만 보낸다(Chrome 원격 데스크톱처럼 원격 쪽 한/영이 바뀐다). 그 밖의 창이 앞이면 손대지 않아 이 PC가 쓴다.
                 // 눌림 상태(`GRAB_HELD`)가 앞창이 바뀐 뒤에도 남아 이 PC의 한/영까지 계속 막는 일이 없게, 앞이 아니면 풀어 준다.
-                // 한/영 키는 '원격 한/영 전환'을 한/영 하나로 정한 경우(이전 방식)에만 이렇게 보낸다. 기본(Ctrl+한/영)에서는 한/영 키 혼자를 이 PC가 쓴다.
+                // 한/영 키는 '원격 한/영 전환'이 한/영 키 하나(기본)일 때 이렇게 보낸다. 조합(Ctrl+한/영 등)으로 정했으면 한/영 키 혼자는 이 PC가 쓴다.
                 if super::logic::is_ime_key(vk) && !injected {
                     let front = fg == GRAB_TOP.load(std::sync::atomic::Ordering::SeqCst) || is_own_window(HWND(fg as _));
                     let mode_ok = vk == 0x19 || combo == alone;
@@ -3010,7 +3029,7 @@ mod win {
                         k.scanCode,
                         k.flags.0 & LLKHF_EXTENDED.0 != 0,
                         IME_SEND.load(std::sync::atomic::Ordering::SeqCst),
-                        if vk == 0x19 { "한자" } else if combo == alone { "한/영 키로 원격(이전)" } else if combo == 0 { "원격 전환 없음" } else { "조합 키로 원격" },
+                        if vk == 0x19 { "한자" } else if combo == alone { "한/영 키로 원격(기본)" } else if combo == 0 { "원격 전환 없음" } else { "조합 키로 원격" },
                         if take { "원격으로 보냄(이 PC는 안 바뀜)" } else { "이 PC가 처리" }
                     ));
                     if take {
@@ -6230,11 +6249,14 @@ mod tests {
         assert_eq!(p.macro_events(1), vec![key(0xA2, false), key(0xA4, true), key(0x09, true), key(0x09, false), key(0xA4, false)]);
     }
 
-    /// 원격 한/영 전환 판단: 기본은 Ctrl+한/영만 원격, 한/영 혼자는 이 PC. 한/영 하나로 정하면 이전 방식, 없으면 늘 이 PC.
+    /// 원격 한/영 전환 판단: 기본은 한/영 키 하나(한/영을 그대로 원격으로). Ctrl+한/영 같은 조합으로 정하면 그 조합만 원격,
+    /// 한/영 혼자는 이 PC. 없으면 늘 이 PC.
     #[test]
     fn ime_route_follows_setting() {
         use crate::hotkey::{Hotkey, pack_state};
-        let ctrl_ime = Hotkeys::default().get(KeyAction::RemoteIme).unwrap().pack();
+        // 기본값은 한/영 키 하나다.
+        assert_eq!(Hotkeys::default().get(KeyAction::RemoteIme).unwrap().pack(), crate::hotkey::ime_alone_pack());
+        let ctrl_ime = Hotkey::new(true, false, false, 0x15).pack();
         assert_eq!(ctrl_ime, pack_state(0x15, true, false, false, false));
         let st = |vk: u8, ctrl: bool, shift: bool| pack_state(vk, ctrl, false, shift, false);
         assert_eq!(ime_route(st(0x15, true, false), ctrl_ime), ImeRoute::Toggle);
@@ -6242,7 +6264,7 @@ mod tests {
         assert_eq!(ime_route(st(0x15, true, true), ctrl_ime), ImeRoute::Local, "수식 키가 더 눌리면 다른 조합");
         assert_eq!(ime_route(st(0x19, false, false), ctrl_ime), ImeRoute::Pass, "한자는 그대로");
         assert_eq!(ime_route(st(0x41, true, false), ctrl_ime), ImeRoute::Pass);
-        // 이전 방식(한/영 하나): 한/영은 원래대로(훅이 그대로 원격에 보낸다).
+        // 기본(한/영 하나): 한/영은 원래대로(훅이 그대로 원격에 보낸다).
         let alone = Hotkey::new(false, false, false, 0x15).pack();
         assert_eq!(ime_route(st(0x15, false, false), alone), ImeRoute::Pass);
         assert_eq!(ime_route(st(0x15, true, false), alone), ImeRoute::Pass);
@@ -6276,9 +6298,16 @@ mod tests {
         p.keys[0xA2] = true;
         let _ = p.ime_toggle_events(false);
         assert!(p.keys[0xA2]);
+        // 한/영 키 하나(기본)로 보낼 때 먼저 뗄 수식 키: 보낸 것과 가로챈 것 모두, 없으면 비어 있다.
+        let mut p = InputPoller::new(true);
+        assert_eq!(p.modifier_ups(), vec![]);
+        p.keys[0xA2] = true;
+        p.grabbed[0x5B] = true;
+        assert_eq!(p.modifier_ups(), vec![key(0xA2, false, false), key(0x5B, false, false)]);
     }
 
-    /// 창 상태를 읽는 길(훅이 못 받은 경우): Ctrl+한/영은 원격 전환, 한/영 혼자는 원격에 안 보내고 뗄 때도 안 보낸다.
+    /// 창 상태를 읽는 길(훅이 못 받은 경우): 조합(Ctrl+한/영)으로 정했으면 그 조합은 원격 전환, 한/영 혼자는 원격에 안 보내고
+    /// 뗄 때도 안 보낸다. 기본(한/영 키 하나)이면 한/영 키를 그대로 보낸다.
     #[test]
     fn ime_keys_in_polled_path() {
         use std::cell::RefCell;
@@ -6290,7 +6319,9 @@ mod tests {
             p.key_events(&down, hk, t, true).0
         };
         let key = |vk: u8, down: bool| InputEvent::Key { vk, down, ext: false };
-        let def = Hotkeys::default();
+        // 원격 한/영 전환을 Ctrl+한/영으로 정한 설정.
+        let mut def = Hotkeys::default();
+        def.set(KeyAction::RemoteIme, Some(crate::hotkey::Hotkey::new(true, false, false, 0x15)));
         let mut p = InputPoller::new(true);
         // 한/영 혼자: 이 PC가 썼으므로 원격에는 아무것도 안 간다(뗄 때도).
         assert_eq!(step(&mut p, &[0x15], &def), vec![]);
@@ -6305,9 +6336,8 @@ mod tests {
         // 한/영을 떼도 보내지 않고, Ctrl을 떼면 떼기가 간다.
         assert_eq!(step(&mut p, &[0xA2], &def), vec![]);
         assert_eq!(step(&mut p, &[], &def), vec![key(0xA2, false)]);
-        // 이전 방식(한/영 하나): 한/영 키를 그대로 보낸다.
-        let mut old = Hotkeys::default();
-        old.set(KeyAction::RemoteIme, Some(crate::hotkey::Hotkey::new(false, false, false, 0x15)));
+        // 기본(한/영 키 하나): 한/영 키를 그대로 보낸다.
+        let old = Hotkeys::default();
         assert_eq!(step(&mut p, &[0x15], &old), vec![key(0x15, true)]);
         assert_eq!(step(&mut p, &[], &old), vec![key(0x15, false)]);
     }

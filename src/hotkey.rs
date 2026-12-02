@@ -131,12 +131,13 @@ pub enum KeyAction {
     RemoteTab,
     /// 원격 PC에 Win+Shift+S(화면 캡처)를 보낸다.
     RemoteCapture,
-    /// 원격 PC의 한/영을 바꾼다(원격에는 한/영 키만 간다). 기본 Ctrl+한/영.
-    /// 한/영 키 하나만 정하면 이전 방식(원격 화면이 앞이면 한/영 키를 그대로 원격으로 보냄), 없으면 한/영은 늘 이 PC가 쓴다.
+    /// 원격 PC의 한/영을 바꾼다(원격에는 한/영 키만 간다). 기본은 한/영 키 하나: 원격 화면이 앞이면 한/영 키를
+    /// 이 PC가 쓰지 않고 그대로 원격으로 보낸다(다른 원격 프로그램과 같다). Ctrl+한/영 같은 조합으로 정하면 그 조합만
+    /// 원격으로 가고 한/영 키 혼자는 이 PC가 쓴다. 없으면 한/영은 늘 이 PC가 쓴다.
     RemoteIme,
 }
 
-/// '원격 한/영 전환'을 한/영 키 하나로 정했을 때의 접힌 값(이전 방식).
+/// '원격 한/영 전환'을 한/영 키 하나로 정했을 때(기본)의 접힌 값.
 pub fn ime_alone_pack() -> u32 {
     pack_state(0x15, false, false, false, false)
 }
@@ -177,7 +178,7 @@ impl KeyAction {
         }
     }
 
-    /// 이 일에 `k`를 쓸 수 있는가. '원격 한/영 전환'은 한/영 키가 들어간 조합이면 수식 키 없이도 된다(이전 방식).
+    /// 이 일에 `k`를 쓸 수 있는가. '원격 한/영 전환'은 한/영 키가 들어간 조합이면 수식 키 없이도 된다(기본이 한/영 키 하나다).
     pub fn check(self, k: Hotkey) -> Result<(), &'static str> {
         if self == KeyAction::RemoteIme && k.vk == 0x15 {
             return Ok(());
@@ -213,7 +214,7 @@ impl KeyAction {
             KeyAction::RemoteDesktop => "원격 화면이 전체 화면일 때, 이 키를 누르면 원격 PC에 Win+D를 보내요(이 PC의 바탕화면은 그대로예요)",
             KeyAction::RemoteTab => "원격 화면이 전체 화면일 때, Alt를 누른 채 이 조합의 마지막 키를 누르면 원격 PC에서 창을 전환해요. 계속 누르면 다음 창으로 넘어가요",
             KeyAction::RemoteCapture => "원격 화면이 전체 화면일 때, 이 키를 누르면 원격 PC에 Win+Shift+S를 보내 원격 PC의 캡처 도구를 열어요(이 PC의 캡처 도구는 열리지 않아요)",
-            KeyAction::RemoteIme => "원격 화면이 앞에 있을 때 이 키를 누르면 원격 PC의 한/영이 바뀌어요. 한/영 키만 누르면 이 PC의 한/영이 바뀌어요. 칸을 누르고 한/영 키 하나만 누르면 이전처럼 한/영 키로 원격 PC를 바꿔요",
+            KeyAction::RemoteIme => "원격 화면이 앞에 있을 때 이 키를 누르면 원격 PC의 한/영이 바뀌어요(이 PC의 한/영은 그대로예요). 기본은 한/영 키예요. 칸을 누르고 Ctrl+한/영 같은 조합으로 정하면 그 조합만 원격 PC를 바꾸고, 한/영 키만 누르면 이 PC의 한/영이 바뀌어요",
         }
     }
 
@@ -229,7 +230,7 @@ impl KeyAction {
             KeyAction::RemoteDesktop => Hotkey::new(false, true, false, 0x44).with_win(),
             KeyAction::RemoteTab => Hotkey::new(false, true, true, 0x09),
             KeyAction::RemoteCapture => Hotkey::new(false, true, false, 0x53).with_win(),
-            KeyAction::RemoteIme => Hotkey::new(true, false, false, 0x15),
+            KeyAction::RemoteIme => Hotkey::new(false, false, false, 0x15),
         })
     }
 }
@@ -583,21 +584,21 @@ mod tests {
         assert_eq!(h.label(KeyAction::RemoteDesktop), "Win+Alt+D");
         assert_eq!(h.label(KeyAction::RemoteTab), "Alt+Shift+Tab");
         assert_eq!(h.label(KeyAction::RemoteCapture), "Win+Alt+S");
-        assert_eq!(h.label(KeyAction::RemoteIme), "Ctrl+한/영");
+        assert_eq!(h.label(KeyAction::RemoteIme), "한/영");
         assert!(h.to_map().is_empty(), "기본값은 파일에 적지 않는다");
     }
 
-    /// 원격 한/영 전환: 기본 Ctrl+한/영, 한/영 하나(이전 방식)와 없음도 저장하고 다시 읽힌다.
-    /// 한/영이 든 조합은 다른 일에는 못 쓴다. 이 항목이 없던 옛 설정 파일은 기본값(Ctrl+한/영)이 된다.
+    /// 원격 한/영 전환: 기본은 한/영 키 하나, Ctrl+한/영 같은 조합과 없음도 저장하고 다시 읽힌다.
+    /// 한/영이 든 조합은 다른 일에는 못 쓴다. 이 항목이 없던 옛 설정 파일은 기본값(한/영 키 하나)이 된다.
     #[test]
     fn remote_ime_key_rules_and_file_compat() {
         let ctrl_ime = Hotkey::new(true, false, false, 0x15);
         let alone = Hotkey::new(false, false, false, 0x15);
-        assert_eq!(Hotkeys::default().get(KeyAction::RemoteIme), Some(ctrl_ime));
+        assert_eq!(Hotkeys::default().get(KeyAction::RemoteIme), Some(alone));
         assert_eq!(Hotkey::parse("Ctrl+한/영"), Some(ctrl_ime));
         assert_eq!(Hotkey::parse("한/영"), Some(alone));
         assert_eq!(alone.pack(), ime_alone_pack());
-        assert!(KeyAction::RemoteIme.check(alone).is_ok(), "한/영 하나도 된다(이전 방식)");
+        assert!(KeyAction::RemoteIme.check(alone).is_ok(), "한/영 하나도 된다(기본)");
         assert!(KeyAction::RemoteIme.check(Hotkey::new(false, false, true, 0x15)).is_ok(), "Shift+한/영");
         assert!(KeyAction::RemoteIme.check(Hotkey::new(true, false, true, 0x20)).is_ok(), "다른 조합도 된다");
         assert!(KeyAction::RemoteIme.check(Hotkey::new(false, false, false, 0x20)).is_err(), "수식 키 없는 Space는 안 된다");
@@ -607,9 +608,12 @@ mod tests {
         let mut old = BTreeMap::new();
         old.insert("fullscreen".to_string(), "Ctrl+Alt+F11".to_string());
         let h = Hotkeys::from_map(&old);
-        assert_eq!(h.get(KeyAction::RemoteIme), Some(ctrl_ime));
-        // 이전 방식, 없음.
-        for v in [Some(alone), None] {
+        assert_eq!(h.get(KeyAction::RemoteIme), Some(alone));
+        // 한/영 하나를 손수 골라 적어 둔 설정 파일도 그대로 한/영 하나다.
+        old.insert("remote_ime".to_string(), "한/영".to_string());
+        assert_eq!(Hotkeys::from_map(&old).get(KeyAction::RemoteIme), Some(alone));
+        // 조합(Ctrl+한/영), 없음.
+        for v in [Some(ctrl_ime), None] {
             let mut h = Hotkeys::default();
             h.set(KeyAction::RemoteIme, v);
             let m = h.to_map();

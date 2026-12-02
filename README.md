@@ -90,7 +90,9 @@ Ctrl이나 Alt가 꼭 들어가야 하고, 같은 키를 두 일에 쓸 수 없�
 기본값은 다음 모니터 `Ctrl+Shift+D`, 이전 모니터 `Ctrl+Alt+Shift+←`, 전체 화면 `Ctrl+Shift+F`, 메뉴 `Ctrl+Alt+Shift+M`,
 모니터 탭 `Ctrl+Alt+Shift+T`, 소리 `Ctrl+Alt+Shift+S`, Ctrl+Alt+Del 보내기 `Ctrl+Alt+End`,
 원격 바탕화면 보기(원격 PC에 Win+D) `Win+Alt+D`, 원격 창 전환(원격 PC에 Alt+Tab) `Alt+Shift+Tab`,
-원격 화면 캡처(원격 PC에 Win+Shift+S) `Win+Alt+S`.
+원격 화면 캡처(원격 PC에 Win+Shift+S) `Win+Alt+S`, 원격 PC 한/영 전환 `한/영`.
+원격 화면이 앞에 있을 때 한/영 키를 누르면 원격 PC의 한/영만 바뀐다(창 모드, 전체 화면 모두. 이 PC의 한/영은 그대로다).
+이 설정은 조작하는 쪽(원격 화면을 보는 PC)의 것이다. `Ctrl+한/영` 같은 조합으로 바꾸면 그 조합만 원격 PC를 바꾸고 한/영 키 혼자는 이 PC를 바꾼다.
 원격 바탕화면, 원격 창 전환, 원격 화면 캡처는 전체 화면에서만 동작한다(키보드 훅이 Windows 키를 막아야 이 PC가 반응하지 않는다). Windows 키가 들어간 조합도 고를 수 있다(Win+L은 Windows가 먼저 가져가서 불가).
 모니터 전환은 모니터를 하나씩만 돈다(전체 보기는 건너뜀). `Ctrl+Alt+Shift+숫자`(0은 모든 모니터)는 고정이다.
 바꾼 키만 설정 파일(`skylane-ui.json`의 `hotkeys`)에 적히므로 기본값은 나중에 바뀌어도 따라간다.
