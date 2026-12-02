@@ -17,6 +17,8 @@ Parsec의 파일, 코드, 서버, 통신 규약은 쓰지 않는다.
 서버는 로그인 확인, 켜져 있는 PC 목록, 연결 주선, (직접 연결이 안 될 때) 중계를 맡는다.
 모든 PC에서 닿을 수 있는 PC 한 대에서만 켜면 된다. 서버는 원격 조작하는 일반 Skylane과 **별도 프로그램**이다.
 
+Ubuntu에서 계정 서버를 켜려면 [Ubuntu 실행 방법](skylane-server/README.md)을 참고한다.
+
 | | 일반 Skylane | Skylane Server |
 |---|---|---|
 | 파일 | `skylane.exe` | `skylane-server.exe` |

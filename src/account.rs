@@ -5,7 +5,10 @@
 //! - PC 열쇠: PC끼리의 연결에만 쓴다. 서버는 이 열쇠를 모르므로 서버가 화면을 보거나 조작할 수 없다.
 
 use crate::proto::{self, Session};
-use anyhow::{Context, Result, anyhow, bail};
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::{Result, anyhow, bail};
+#[cfg(windows)]
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use snow::HandshakeState;
@@ -437,6 +440,7 @@ pub fn local_candidates(sock: &UdpSocket, server: SocketAddr) -> Vec<SocketAddr>
 // ---------- 저장 ----------
 
 /// 로그인 정보. 비밀번호는 저장하지 않고 열쇠만 저장한다. 파일은 Windows 사용자 계정에 묶어 암호화한다(DPAPI).
+#[cfg(windows)]
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Config {
     pub server: String,
@@ -446,6 +450,7 @@ pub struct Config {
     pub device: String,
 }
 
+#[cfg(windows)]
 impl Config {
     pub fn keys(&self) -> Option<Keys> {
         Some(Keys { auth: unhex(&self.auth)?, e2e: unhex(&self.e2e)? })
@@ -453,6 +458,7 @@ impl Config {
 }
 
 /// 이름이 pc-remote였을 때 만든 파일을 새 이름으로 옮긴다(새 이름 파일이 이미 있으면 건드리지 않는다).
+#[cfg(windows)]
 pub fn migrate_legacy_files() {
     let Some(dir) = config_path().parent().map(std::path::Path::to_path_buf) else { return };
     for (old, new) in [
@@ -470,10 +476,11 @@ pub fn migrate_legacy_files() {
 
 /// 실행 파일 옆의 `skylane.cfg`.
 pub fn config_path() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("skylane.exe"));
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("skylane"));
     exe.with_file_name("skylane.cfg")
 }
 
+#[cfg(windows)]
 fn dpapi(data: &[u8], protect: bool) -> Result<Vec<u8>> {
     use windows::Win32::Foundation::{HLOCAL, LocalFree};
     use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptProtectData, CryptUnprotectData};
@@ -491,12 +498,14 @@ fn dpapi(data: &[u8], protect: bool) -> Result<Vec<u8>> {
     }
 }
 
+#[cfg(windows)]
 pub fn load_config() -> Option<Config> {
     let raw = std::fs::read(config_path()).ok()?;
     let plain = dpapi(&raw, false).ok()?;
     serde_json::from_slice(&plain).ok()
 }
 
+#[cfg(windows)]
 pub fn save_config(cfg: &Config) -> Result<()> {
     let path = config_path();
     let enc = dpapi(&serde_json::to_vec(cfg)?, true).context("로그인 정보를 암호화하지 못했습니다")?;
@@ -548,6 +557,7 @@ mod tests {
         assert_eq!(unhex::<4>(&hex(&[0, 1, 0xab, 0xff])), Some([0, 1, 0xab, 0xff]));
     }
 
+    #[cfg(windows)]
     #[test]
     fn config_survives_encryption() {
         let cfg =

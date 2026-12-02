@@ -1,42 +1,111 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
+// 서버는 계정과 전송 규약을 Windows 클라이언트와 공유한다.
+#[cfg_attr(not(windows), allow(dead_code))]
 mod account;
-mod app;
-mod audio;
-mod capture;
-mod client;
-mod clip;
-mod codec;
-mod ctrl;
-mod diag;
-mod files;
-mod gpu;
-mod host;
-mod hostside;
-mod hotkey;
-mod input;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod proto;
-mod reliable;
-mod remote;
-mod sas;
-mod screen;
 mod server;
+
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
+mod audio;
+#[cfg(windows)]
+mod capture;
+#[cfg(windows)]
+mod client;
+#[cfg(windows)]
+mod clip;
+#[cfg(windows)]
+mod codec;
+#[cfg(windows)]
+mod ctrl;
+#[cfg(windows)]
+mod diag;
+#[cfg(windows)]
+mod files;
+#[cfg(windows)]
+mod gpu;
+#[cfg(windows)]
+mod host;
+#[cfg(windows)]
+mod hostside;
+#[cfg(windows)]
+mod hotkey;
+#[cfg(windows)]
+mod input;
+#[cfg(windows)]
+mod reliable;
+#[cfg(windows)]
+mod remote;
+#[cfg(windows)]
+mod sas;
+#[cfg(windows)]
+mod screen;
+#[cfg(windows)]
 mod ui;
+#[cfg(windows)]
 mod viewer;
+#[cfg(windows)]
 mod viewer_api;
+#[cfg(windows)]
 mod xfer;
 
 use anyhow::{Context, Result};
-use clap::{Args, Parser, Subcommand};
-use std::io::Write;
+use clap::Parser;
+#[cfg(windows)]
+use clap::{Args, Subcommand};
 use std::net::{IpAddr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+#[cfg(windows)]
+use std::{
+    io::Write,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 /// Ctrl+C나 콘솔 창 닫기로 종료를 요청받으면 켜진다. 모든 반복문이 이것을 보고 정리한 뒤 끝난다.
 pub static STOP: AtomicBool = AtomicBool::new(false);
 
+#[cfg_attr(windows, derive(Args))]
+#[cfg_attr(unix, derive(Parser))]
+#[cfg_attr(unix, command(name = "skylane", version, about = "Skylane 계정 서버"))]
+struct ServerArgs {
+    /// 받을 UDP 포트
+    #[arg(long, default_value_t = account::DEFAULT_SERVER_PORT)]
+    port: u16,
+    /// 받을 주소(기본: 모든 네트워크)
+    #[arg(long, default_value = "0.0.0.0")]
+    bind: IpAddr,
+    /// 계정 파일 경로(기본: 실행 파일 옆의 skylane-server.json)
+    #[arg(long)]
+    data: Option<PathBuf>,
+    /// 이 시간(초)이 지나면 스스로 끝낸다
+    #[arg(long)]
+    secs: Option<u64>,
+}
+
+impl ServerArgs {
+    fn run(self) -> Result<()> {
+        server::run(server::ServerOpts {
+            bind: SocketAddr::new(self.bind, self.port),
+            data: self.data,
+            secs: self.secs,
+            ctl: None,
+        })
+    }
+}
+
+#[cfg(unix)]
+fn main() -> Result<()> {
+    let args = ServerArgs::parse();
+    ctrlc::set_handler(|| STOP.store(true, Ordering::SeqCst)).context("서버 종료 신호를 등록하지 못했습니다")?;
+    args.run()
+}
+
+#[cfg(windows)]
 #[derive(Parser)]
 #[command(
     name = "skylane",
@@ -49,6 +118,7 @@ struct Cli {
 }
 
 /// 이 PC 화면을 내보낼 때의 설정.
+#[cfg(windows)]
 #[derive(Args)]
 struct StreamArgs {
     /// 내보낼 모니터 번호(기본: 주 모니터)
@@ -68,6 +138,7 @@ struct StreamArgs {
 }
 
 /// 다른 PC 화면을 볼 때의 설정.
+#[cfg(windows)]
 #[derive(Args)]
 struct ViewArgs {
     /// 보기만 하고 입력은 보내지 않는다
@@ -87,6 +158,7 @@ struct ViewArgs {
     test_input: bool,
 }
 
+#[cfg(windows)]
 impl ViewArgs {
     fn into_opts(self, software: bool) -> client::ClientOpts {
         client::ClientOpts {
@@ -101,6 +173,7 @@ impl ViewArgs {
     }
 }
 
+#[cfg(windows)]
 #[derive(Subcommand)]
 enum Cmd {
     /// 그래픽 화면을 연다(인자 없이 실행해도 같다)
@@ -180,20 +253,7 @@ enum Cmd {
     /// 저장된 로그인 정보를 지운다
     Logout,
     /// 계정 서버를 켠다(로그인 확인, PC 목록, 연결 주선, 중계)
-    Server {
-        /// 받을 UDP 포트
-        #[arg(long, default_value_t = account::DEFAULT_SERVER_PORT)]
-        port: u16,
-        /// 받을 주소(기본: 모든 네트워크)
-        #[arg(long, default_value = "0.0.0.0")]
-        bind: IpAddr,
-        /// 계정 파일 경로(기본: 실행 파일 옆의 skylane-server.json)
-        #[arg(long)]
-        data: Option<PathBuf>,
-        /// 이 시간(초)이 지나면 스스로 끝낸다
-        #[arg(long)]
-        secs: Option<u64>,
-    },
+    Server(ServerArgs),
     /// 계정 없이, 연결 코드로 이 PC의 화면을 내보내고 원격 입력을 받는다
     Host {
         /// 받을 UDP 포트
@@ -274,6 +334,7 @@ enum Cmd {
 
 /// 창 프로그램으로 만들었으므로(더블클릭해도 검은 창이 안 뜨게) 터미널에서 명령으로 쓸 때만 그 터미널의 콘솔에 붙는다.
 /// 이미 파이프나 파일로 연결돼 있으면 그대로 쓴다.
+#[cfg(windows)]
 fn attach_console() {
     use std::os::windows::io::IntoRawHandle;
     use windows::Win32::Foundation::HANDLE;
@@ -311,6 +372,7 @@ fn attach_console() {
     }
 }
 
+#[cfg(windows)]
 fn main() -> Result<()> {
     account::migrate_legacy_files();
     diag::init();
@@ -334,6 +396,7 @@ fn main() -> Result<()> {
     r
 }
 
+#[cfg(windows)]
 fn dispatch(cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Gui {
@@ -394,9 +457,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             })
         }
         Cmd::Logout => app::logout(),
-        Cmd::Server { port, bind, data, secs } => {
-            server::run(server::ServerOpts { bind: SocketAddr::new(bind, port), data, secs, ctl: None })
-        }
+        Cmd::Server(args) => args.run(),
         Cmd::Host { port, bind, code, view_only, software, secs, stream } => host::run(host::HostOpts {
             ctl: None,
             bind: SocketAddr::new(bind, port),
@@ -448,6 +509,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
     }
 }
 
+#[cfg(windows)]
 #[link(name = "winmm")]
 unsafe extern "system" {
     fn timeBeginPeriod(period_ms: u32) -> u32;
@@ -455,6 +517,7 @@ unsafe extern "system" {
 
 /// 지연을 줄이는 프로세스 설정. Windows의 기본 타이머 간격(약 15.6ms)을 1ms로 낮춰 짧은 대기가 제때 깨어나게 하고,
 /// 다른 프로그램이 바쁠 때도 밀리지 않게 우선순위를 한 단계 올린다.
+#[cfg(windows)]
 fn tune_process() {
     use windows::Win32::System::Threading::{ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass};
     unsafe {
@@ -464,6 +527,7 @@ fn tune_process() {
 }
 
 /// Ctrl+C, 콘솔 창 닫기를 받으면 바로 죽지 않고 STOP을 켠다. 눌린 채 남은 키를 떼고 상대에게 종료를 알릴 시간을 번다.
+#[cfg(windows)]
 fn install_ctrl_handler() {
     use windows::Win32::System::Console::SetConsoleCtrlHandler;
     unsafe extern "system" fn on_ctrl(kind: u32) -> windows::core::BOOL {
@@ -480,6 +544,7 @@ fn install_ctrl_handler() {
 }
 
 /// 0x00RRGGBB 픽셀을 PNG로 저장한다.
+#[cfg(windows)]
 pub fn save_png(path: &Path, w: usize, h: usize, rgb: &[u32]) -> Result<()> {
     let rgba: Vec<u8> = rgb.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]).collect();
     let file = std::fs::File::create(path).with_context(|| format!("{} 생성", path.display()))?;
@@ -491,6 +556,7 @@ pub fn save_png(path: &Path, w: usize, h: usize, rgb: &[u32]) -> Result<()> {
 }
 
 /// 좌표를 물리 픽셀로 다루기 위해 DPI 인식을 켠다.
+#[cfg(windows)]
 fn set_dpi_aware() {
     use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
     unsafe {
@@ -498,6 +564,7 @@ fn set_dpi_aware() {
     }
 }
 
+#[cfg(windows)]
 fn selftest(monitor: Option<usize>, scale: usize, fps: u32, mbps: u32, frames: u32, png: Option<PathBuf>) -> Result<()> {
     let mut cap = capture::Capturer::new(monitor)?;
     let mut scaler = codec::Scaler::new(cap.width() as usize, cap.height() as usize, scale)?;

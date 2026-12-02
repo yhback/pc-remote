@@ -3,5 +3,6 @@
 /dist
 /target-*/
 
-/skylane-server/
+/skylane-server/*
+!/skylane-server/README.md
 /로그인정보.txt

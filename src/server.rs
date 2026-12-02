@@ -11,7 +11,11 @@ use crate::proto::{self, Session};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
@@ -87,7 +91,8 @@ pub fn run(opts: ServerOpts) -> Result<()> {
     let path = opts.data.unwrap_or_else(|| account::config_path().with_file_name("skylane-server.json"));
     let store: Store = match std::fs::read(&path) {
         Ok(raw) => serde_json::from_slice(&raw).with_context(|| format!("{} 형식이 잘못되었습니다", path.display()))?,
-        Err(_) => Store::default(),
+        Err(e) if e.kind() == ErrorKind::NotFound => Store::default(),
+        Err(e) => return Err(e).with_context(|| format!("{} 읽기", path.display())),
     };
     let sock = proto::udp_socket(opts.bind)?;
     sock.set_read_timeout(Some(Duration::from_millis(500)))?;
@@ -133,7 +138,12 @@ pub fn run(opts: ServerOpts) -> Result<()> {
 impl Server {
     fn save(&self) -> Result<()> {
         let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(&self.store)?).with_context(|| format!("{} 저장", tmp.display()))?;
+        let data = serde_json::to_vec_pretty(&self.store)?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        opts.open(&tmp).and_then(|mut file| file.write_all(&data)).with_context(|| format!("{} 저장", tmp.display()))?;
         std::fs::rename(&tmp, &self.path).with_context(|| format!("{} 저장", self.path.display()))
     }
 

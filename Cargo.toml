@@ -10,18 +10,23 @@ winresource = "0.1.31"
 anyhow = "1.0.104"
 argon2 = "0.6.0"
 clap = { version = "4.6.9", features = ["derive"] }
-eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
-egui = { version = "0.37.0", default-features = false }
-minifb = "0.29.0"
-openh264 = "0.9.10"
-opus1 = "0.3.0"
-png = "0.18.1"
 rand = "0.10.4"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
 snow = "0.10.0"
 socket2 = "0.6.5"
+
+[target.'cfg(unix)'.dependencies]
+ctrlc = { version = "3.5.3", features = ["termination"] }
+
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
+egui = { version = "0.37.0", default-features = false }
+minifb = "0.29.0"
+openh264 = "0.9.10"
+opus1 = "0.3.0"
+png = "0.18.1"
 tray-icon = { version = "0.26.1", default-features = false }
 windows-numerics = "0.3.1"
 windows-core = "0.62.2"
