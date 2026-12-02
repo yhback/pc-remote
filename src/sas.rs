@@ -136,10 +136,11 @@ mod tests {
 
     #[test]
     fn normal_process_does_not_open_task_manager() {
-        // 시험은 일반 사용자 권한으로 돌므로 보안 화면도 작업 관리자도 열지 않는다(dry라 실제로 누르지도 않는다).
+        // 일반 사용자 권한이면 보안 화면도 작업 관리자도 열지 않는다. 관리자 권한(GitHub Actions의 빌드 PC가 그렇다)이면
+        // 작업 관리자를 연다. 어느 쪽이든 dry라 실제로 누르지는 않는다.
         assert!(!is_local_system());
-        assert!(!crate::input::running_elevated());
-        assert_eq!(send_sas(true).unwrap(), SasResult::Unavailable);
+        let want = if crate::input::running_elevated() { SasResult::TaskManager } else { SasResult::Unavailable };
+        assert_eq!(send_sas(true).unwrap(), want);
         assert!(SasResult::Unavailable.notice().contains("일반 권한"));
     }
 }
