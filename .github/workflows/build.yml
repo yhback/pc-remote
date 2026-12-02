@@ -45,11 +45,15 @@ jobs:
         continue-on-error: true
         timeout-minutes: 20
         shell: bash
+        env:
+          CARGO_TERM_COLOR: never
         run: |
-          cargo test --release 2>&1 | tee test.log
+          cargo test --release 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee test.log
           code=${PIPESTATUS[0]}
           if [ "$code" != 0 ]; then
-            grep -E -A3 'panicked at|^error(\[E[0-9]+\])?:|\.\.\. FAILED|^test result' test.log | head -60 > fail.txt || true
+            grep -E -A3 'panicked at|error(\[E[0-9]+\])?:|\.\.\. FAILED|test result|exit code' test.log | head -60 > fail.txt || true
+            # 아무것도 못 찾았으면 로그 끝부분을 그대로 남긴다.
+            [ -s fail.txt ] || tail -n 40 test.log > fail.txt
             { echo '### 단위 시험 실패'; echo '```'; cat fail.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
             # 주석은 한 줄로: 줄바꿈을 %0A로 바꾼다.
             msg=$(head -c 3500 fail.txt | sed 's/%/%25/g; s/\r//g' | awk 'BEGIN{ORS="%0A"} {print}')
