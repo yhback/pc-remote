@@ -170,6 +170,8 @@ pub fn run(opts: UiOpts) -> Result<()> {
     }
     if real {
         sys::migrate_autostart();
+        // 지난 업데이트에서 옮겨 둔 옛 실행 파일을 지운다.
+        crate::update::cleanup();
     }
     let mut settings = Settings::load();
     // '관리자 권한으로 실행'을 켜 두었으면 관리자 권한으로 다시 켠다(권한 확인을 취소하면 일반 권한으로 그냥 켠다).
@@ -207,6 +209,10 @@ pub fn run(opts: UiOpts) -> Result<()> {
                 Core::new(settings.clone(), opts.dry_input)
             };
             core.set_ctx(cc.egui_ctx.clone());
+            if real {
+                let ctx = cc.egui_ctx.clone();
+                crate::update::start_checker(move || ctx.request_repaint());
+            }
             let mut login = LoginForm { remember: !opts.no_save, ..LoginForm::default() };
             login.server = opts.server.clone().unwrap_or_else(|| settings.server.clone());
             let preset = crate::account::preset_server();
@@ -425,6 +431,20 @@ impl App {
         }
     }
 
+    /// 새 버전을 제자리에 두었으면 이 프로그램을 정리하고 새 것을 켠 뒤 끝낸다.
+    fn finish_update(&mut self) {
+        let crate::update::Status::Ready(exe) = crate::update::status() else { return };
+        self.persist_settings();
+        self.core.shutdown();
+        // 창이 숨겨져 있었으면(알림 영역) 새 것도 숨겨서 켠다.
+        let hidden = sys::find_main_window().is_some_and(|h| unsafe { !windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(h).as_bool() });
+        if let Err(e) = crate::update::relaunch(&exe, hidden) {
+            crate::diag::log(&format!("{e:#}"));
+        }
+        crate::diag::clean_exit();
+        std::process::exit(0);
+    }
+
     fn track_host(&mut self, st: &State) {
         let hosting = st.host.is_some();
         if hosting && !self.was_hosting {
@@ -523,6 +543,7 @@ impl eframe::App for App {
             self.settings.upload_dir = v.upload_dir;
         }
         self.handle_close(&ctx);
+        self.finish_update();
         self.track_host(&st);
         self.auto_connect_step(&st);
         self.live_shot_step(&ctx, &st);

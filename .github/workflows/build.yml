@@ -31,14 +31,41 @@ jobs:
         with:
           cache-directories: target-server
 
+      # 컴파일 오류는 주석(로그인 없이 보임)과 실행 요약에 남긴다.
       - name: 일반판 빌드
-        run: cargo build --release
+        shell: bash
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          set +e +o pipefail
+          cargo build --release 2>&1 | tee build.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" != 0 ]; then
+            grep -E -A12 '^error' build.log | head -120 > fail.txt || true
+            [ -s fail.txt ] || tail -n 60 build.log > fail.txt
+            { echo '### 일반판 빌드 실패'; echo '```'; cat fail.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            msg=$(head -c 6000 fail.txt | sed 's/%/%25/g; s/\r//g' | awk 'BEGIN{ORS="%0A"} {print}')
+            echo "::error title=build::$msg"
+          fi
+          exit $code
 
       - name: 서버판 빌드
+        shell: bash
         env:
           SKYLANE_EDITION: server
           CARGO_TARGET_DIR: target-server
-        run: cargo build --release
+          CARGO_TERM_COLOR: never
+        run: |
+          set +e +o pipefail
+          cargo build --release 2>&1 | tee build-server.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" != 0 ]; then
+            grep -E -A12 '^error' build-server.log | head -120 > fail.txt || true
+            [ -s fail.txt ] || tail -n 60 build-server.log > fail.txt
+            msg=$(head -c 6000 fail.txt | sed 's/%/%25/g; s/\r//g' | awk 'BEGIN{ORS="%0A"} {print}')
+            echo "::error title=server build::$msg"
+          fi
+          exit $code
 
       # 시험이 실패해도 exe는 올린다. 실패한 시험과 오류 줄은 실행 요약과 주석(로그인 없이 보임)에 남긴다.
       - name: 단위 시험
@@ -73,13 +100,22 @@ jobs:
           Copy-Item target/release/skylane.exe "out/skylane-$ver.exe"
           Copy-Item target-server/release/skylane.exe out/skylane-server.exe
           Copy-Item target-server/release/skylane.exe "out/skylane-server-$ver.exe"
+          # 앱이 새 버전을 알아채고 받은 파일을 맞춰 보는 데 쓴다(src/update.rs).
+          $hash = { param($p) (Get-FileHash -Algorithm SHA256 $p).Hash.ToLower() }
+          $latest = [ordered]@{
+            version = $ver
+            commit = "${{ github.sha }}"
+            files = [ordered]@{ 'skylane.exe' = (& $hash out/skylane.exe); 'skylane-server.exe' = (& $hash out/skylane-server.exe) }
+          }
+          $latest | ConvertTo-Json | Set-Content -Encoding utf8NoBOM out/latest.json
+          Get-Content out/latest.json
           "version=$ver" >> $env:GITHUB_OUTPUT
           "short=$("${{ github.sha }}".Substring(0, 7))" >> $env:GITHUB_OUTPUT
 
       - uses: actions/upload-artifact@v4
         with:
           name: skylane-${{ steps.pack.outputs.version }}-${{ steps.pack.outputs.short }}
-          path: out/*.exe
+          path: out/*
 
       - uses: softprops/action-gh-release@v2
         with:
@@ -96,4 +132,4 @@ jobs:
 
             exe만 바꾸고 `skylane.cfg`, `skylane-address.txt`, `skylane-ui.json`은 덮어쓰지 마세요.
             바뀐 내용은 프로그램의 정보 > 릴리즈 노트에 있어요.
-          files: out/*.exe
+          files: out/*

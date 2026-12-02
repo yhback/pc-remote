@@ -46,6 +46,8 @@ mod screen;
 #[cfg(windows)]
 mod ui;
 #[cfg(windows)]
+mod update;
+#[cfg(windows)]
 mod viewer;
 #[cfg(windows)]
 mod viewer_api;
