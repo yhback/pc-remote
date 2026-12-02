@@ -1,4 +1,4 @@
-# main에 push하면 Windows에서 일반판(skylane.exe)과 서버판(skylane-server.exe)을 빌드해
+# main에 push하면 일반판(skylane.exe), 서버판(skylane-server.exe), Linux 서버(skylane-server-linux)를 빌드해
 # GitHub Releases의 'v<버전>' 항목에 올린다. 버전(Cargo.toml)을 올리지 않고 다시 push하면 같은 항목의 파일을 새것으로 바꾼다.
 # Actions 탭에서 'Run workflow'를 눌러 손으로 돌릴 수도 있다.
 name: build
@@ -16,7 +16,65 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Ubuntu(Linux)용 계정 서버. musl로 정적 빌드해 어느 배포판에서도 그대로 돈다.
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Linux 서버 빌드
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          set +e +o pipefail
+          cargo build --release --locked --target x86_64-unknown-linux-musl 2>&1 | tee build.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" != 0 ]; then
+            grep -E -A12 '^error' build.log | head -120 > fail.txt || true
+            [ -s fail.txt ] || tail -n 60 build.log > fail.txt
+            msg=$(head -c 6000 fail.txt | sed 's/%/%25/g; s/\r//g' | awk 'BEGIN{ORS="%0A"} {print}')
+            echo "::error title=linux build::$msg"
+          fi
+          exit $code
+
+      - name: Linux 단위 시험
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          set +e +o pipefail
+          cargo test --release --locked --target x86_64-unknown-linux-musl 2>&1 | tee test.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" != 0 ]; then
+            grep -E -A3 'panicked at|error(\[E[0-9]+\])?:|\.\.\. FAILED|test result' test.log | head -60 > fail.txt || true
+            [ -s fail.txt ] || tail -n 40 test.log > fail.txt
+            msg=$(head -c 3500 fail.txt | sed 's/%/%25/g; s/\r//g' | awk 'BEGIN{ORS="%0A"} {print}')
+            echo "::error title=linux tests::$msg"
+          fi
+          exit $code
+
+      - run: |
+          mkdir -p linux-out
+          cp target/x86_64-unknown-linux-musl/release/skylane linux-out/skylane-server-linux
+          ./linux-out/skylane-server-linux --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-server
+          path: linux-out/skylane-server-linux
+
   windows:
+    needs: linux
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -90,6 +148,11 @@ jobs:
           fi
           exit $code
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-server
+          path: out
+
       - name: 올릴 파일 모으기
         id: pack
         shell: pwsh
@@ -105,7 +168,11 @@ jobs:
           $latest = [ordered]@{
             version = $ver
             commit = "${{ github.sha }}"
-            files = [ordered]@{ 'skylane.exe' = (& $hash out/skylane.exe); 'skylane-server.exe' = (& $hash out/skylane-server.exe) }
+            files = [ordered]@{
+              'skylane.exe' = (& $hash out/skylane.exe)
+              'skylane-server.exe' = (& $hash out/skylane-server.exe)
+              'skylane-server-linux' = (& $hash out/skylane-server-linux)
+            }
           }
           $latest | ConvertTo-Json | Set-Content -Encoding utf8NoBOM out/latest.json
           Get-Content out/latest.json
@@ -128,7 +195,8 @@ jobs:
             커밋 ${{ steps.pack.outputs.short }}에서 자동으로 빌드했어요.
 
             - `skylane.exe`: 원격 조작하는 일반 앱
-            - `skylane-server.exe`: 계정 서버
+            - `skylane-server.exe`: 계정 서버(Windows)
+            - `skylane-server-linux`: 계정 서버(Ubuntu 등 Linux x86_64)
 
             exe만 바꾸고 `skylane.cfg`, `skylane-address.txt`, `skylane-ui.json`은 덮어쓰지 마세요.
             바뀐 내용은 프로그램의 정보 > 릴리즈 노트에 있어요.

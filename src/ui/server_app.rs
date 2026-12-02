@@ -19,6 +19,8 @@ pub struct ServerOpts {
     pub minimized: bool,
     /// 화면 모양 확인용: 이 폴더에 장면을 저장하고 끝낸다.
     pub shots: Option<PathBuf>,
+    /// 업데이트로 다시 켠 것: 앞서 실행 중이던 서버 앱이 끝나기를 기다렸다 자리를 잡는다.
+    pub relaunch: bool,
 }
 
 /// 화면 캡처 진행 상태.
@@ -58,11 +60,20 @@ struct ServerApp {
 
 pub fn run_server(opts: ServerOpts) -> Result<()> {
     let shooting = opts.shots.is_some();
-    if !shooting && sys::already_running() {
+    if opts.relaunch {
+        if !sys::wait_for_instance(Duration::from_secs(15)) {
+            sys::show_main_window();
+            return Ok(());
+        }
+    } else if !shooting && sys::already_running() {
         if !opts.minimized {
             sys::show_main_window();
         }
         return Ok(());
+    }
+    if !shooting {
+        // 지난 업데이트에서 옮겨 둔 옛 실행 파일을 지운다.
+        crate::update::cleanup();
     }
     let settings = Settings::load();
     let (rgba, px) = sys::app_icon_rgba(64);
@@ -87,6 +98,8 @@ pub fn run_server(opts: ServerOpts) -> Result<()> {
                 core.demo_set_server(3, 2);
             } else {
                 core.start_server();
+                let ctx = cc.egui_ctx.clone();
+                crate::update::start_checker(move || ctx.request_repaint());
             }
             let tray = if shooting {
                 None
@@ -145,6 +158,21 @@ impl ServerApp {
         });
         ctx.set_zoom_factor(self.settings.zoom());
         self.theme_applied = Some(key);
+    }
+
+    /// 새 버전을 제자리에 두었으면 서버를 멈추고 새 것을 켠 뒤 끝낸다.
+    fn finish_update(&mut self) {
+        let crate::update::Status::Ready(exe) = crate::update::status() else { return };
+        if self.settings != self.saved {
+            self.settings.save();
+        }
+        self.core.shutdown();
+        let hidden = sys::find_main_window().is_some_and(|h| unsafe { !windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(h).as_bool() });
+        if let Err(e) = crate::update::relaunch(&exe, hidden) {
+            crate::diag::log(&format!("{e:#}"));
+        }
+        crate::diag::clean_exit();
+        std::process::exit(0);
     }
 
     fn handle_close(&mut self, ctx: &egui::Context) {
@@ -382,6 +410,11 @@ impl ServerApp {
             });
         });
         ui.add_space(10.0);
+        super::pages::update_banner(
+            ui,
+            p,
+            " 업데이트하면 서버가 몇 초 꺼졌다 켜져요. 켜진 PC들은 20초쯤 뒤 알아서 다시 붙고, 서버 중계로 이어진 연결은 끊겨요.",
+        );
 
         // 폭이 넓으면 2단, 좁으면(글자를 키운 경우) 1단으로 쌓는다.
         if ui.available_width() >= 780.0 {
@@ -410,6 +443,7 @@ impl ServerApp {
 
 impl eframe::App for ServerApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.finish_update();
         if let Some(h) = &mut self.hidden_start {
             let (core, c2) = (self.core.clone(), ctx.clone());
             if !h.step(&mut self.tray, || tray::create_server(core, c2), ctx) {

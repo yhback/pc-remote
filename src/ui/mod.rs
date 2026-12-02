@@ -506,6 +506,7 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.finish_update();
         if let Some(h) = &mut self.hidden_start {
             let (core, ctx) = (self.core.clone(), _ctx.clone());
             if !h.step(&mut self.tray, || tray::create(core, ctx), _ctx) {

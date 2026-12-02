@@ -316,51 +316,10 @@ impl App {
         }
     }
 
-    /// 새 버전 알림 막대: 새 버전이 있으면 '업데이트'와 '나중에', 받는 중이면 진행 안내, 실패하면 이유.
+    /// 새 버전 알림 막대(연결이 있으면 끊긴다고 덧붙인다).
     fn update_notice(&mut self, ui: &mut Ui, p: &Palette, st: &State) {
-        use crate::update::{self, Status};
-        let status = update::status();
-        let (fg, bg, text) = match &status {
-            Status::None | Status::Ready(_) => return,
-            Status::Available(l) => {
-                let busy = st.sharing() == Sharing::InUse || matches!(st.conn, Conn::Connected { .. });
-                let warn = if busy { " 지금 연결이 있어서, 업데이트하면 잠깐 끊겼다가 다시 켜져요." } else { "" };
-                (p.accent_text, p.accent_soft, format!("새 버전 {}이 나왔어요(지금 {}).{warn}", l.version, env!("CARGO_PKG_VERSION")))
-            }
-            Status::Installing(v) => (p.accent_text, p.accent_soft, format!("새 버전 {v}을 받는 중이에요. 다 받으면 Skylane이 다시 켜져요.")),
-            Status::Failed(e) => (p.danger, p.danger_soft, format!("업데이트하지 못했어요. {e}")),
-        };
-        Frame::new().fill(bg).corner_radius(w::radius(12)).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            egui::Sides::new().shrink_left().show(
-                ui,
-                |ui| {
-                    ui.add(egui::Label::new(RichText::new(&text).size(14.0).color(fg)).wrap());
-                },
-                |ui| match &status {
-                    Status::Available(l) => {
-                        if w::button_sized(ui, p, Kind::Ghost, "나중에", true, vec2(0.0, 30.0)).clicked() {
-                            update::dismiss();
-                        }
-                        if w::button_sized(ui, p, Kind::Primary, "업데이트", true, vec2(0.0, 30.0)).clicked() {
-                            let ctx = ui.ctx().clone();
-                            update::install(l.clone(), move || ctx.request_repaint());
-                        }
-                    }
-                    Status::Failed(_) => {
-                        if w::button_sized(ui, p, Kind::Ghost, "닫기", true, vec2(0.0, 30.0)).clicked() {
-                            update::dismiss();
-                        }
-                    }
-                    _ => {
-                        ui.spinner();
-                    }
-                },
-            );
-        });
-        if matches!(status, Status::Installing(_)) {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
-        }
+        let busy = st.sharing() == Sharing::InUse || matches!(st.conn, Conn::Connected { .. });
+        update_banner(ui, p, if busy { " 지금 연결이 있어서, 업데이트하면 잠깐 끊겼다가 다시 켜져요." } else { "" });
     }
 
     /// 오류와 안내 막대.
@@ -1330,5 +1289,51 @@ impl App {
         }
         ctx.request_repaint();
         true
+    }
+}
+
+/// 새 버전 알림 막대(일반 앱과 서버 앱이 같이 쓴다). 새 버전이 있으면 '업데이트'와 '나중에', 받는 중이면 진행 안내,
+/// 실패하면 이유를 보인다. `warn`은 새 버전 안내 뒤에 붙일 말(업데이트하면 무엇이 끊기는지).
+pub(super) fn update_banner(ui: &mut Ui, p: &Palette, warn: &str) {
+    use crate::update::{self, Status};
+    let status = update::status();
+    let (fg, bg, text) = match &status {
+        Status::None | Status::Ready(_) => return,
+        Status::Available(l) => {
+            (p.accent_text, p.accent_soft, format!("새 버전 {}이 나왔어요(지금 {}).{warn}", l.version, env!("CARGO_PKG_VERSION")))
+        }
+        Status::Installing(v) => (p.accent_text, p.accent_soft, format!("새 버전 {v}을 받는 중이에요. 다 받으면 다시 켜져요.")),
+        Status::Failed(e) => (p.danger, p.danger_soft, format!("업데이트하지 못했어요. {e}")),
+    };
+    Frame::new().fill(bg).corner_radius(w::radius(12)).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        egui::Sides::new().shrink_left().show(
+            ui,
+            |ui| {
+                ui.add(egui::Label::new(RichText::new(&text).size(14.0).color(fg)).wrap());
+            },
+            |ui| match &status {
+                Status::Available(l) => {
+                    if w::button_sized(ui, p, Kind::Ghost, "나중에", true, vec2(0.0, 30.0)).clicked() {
+                        update::dismiss();
+                    }
+                    if w::button_sized(ui, p, Kind::Primary, "업데이트", true, vec2(0.0, 30.0)).clicked() {
+                        let ctx = ui.ctx().clone();
+                        update::install(l.clone(), move || ctx.request_repaint());
+                    }
+                }
+                Status::Failed(_) => {
+                    if w::button_sized(ui, p, Kind::Ghost, "닫기", true, vec2(0.0, 30.0)).clicked() {
+                        update::dismiss();
+                    }
+                }
+                _ => {
+                    ui.spinner();
+                }
+            },
+        );
+    });
+    if matches!(status, Status::Installing(_)) {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
     }
 }

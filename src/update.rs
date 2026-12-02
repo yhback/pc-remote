@@ -1,11 +1,15 @@
-//! 새 버전 확인과 업데이트.
+//! 새 버전 확인과 업데이트(Windows 앱 두 가지와 Linux 서버 공용).
 //!
-//! GitHub Actions가 릴리스마다 `latest.json`(버전과 exe 파일마다의 SHA-256)을 함께 올린다(.github/workflows/build.yml).
-//! 앱은 켜질 때와 그 뒤 6시간마다 가장 새 릴리스의 `latest.json`을 읽어, 지금보다 높은 버전이면 알린다.
-//! 사용자가 업데이트를 누르면 새 exe를 실행 파일 옆에 받아 SHA-256을 맞춰 보고, 지금 실행 파일을 `<이름>-old.exe`로
-//! 옮긴 뒤(실행 중인 exe도 이름은 바꿀 수 있다) 새 exe를 그 자리에 두고 다시 켠다. 옛 파일은 다음에 켤 때 지운다.
+//! GitHub Actions가 릴리스마다 `latest.json`(버전과 실행 파일마다의 SHA-256)을 함께 올린다(.github/workflows/build.yml).
+//! 켜질 때와 그 뒤 6시간마다 가장 새 릴리스의 `latest.json`을 읽어, 지금보다 높은 버전이면 알린다.
 //!
-//! 내려받기는 Windows 10(1803)부터 들어 있는 curl.exe를 쓴다(새 의존성 없이, 프록시와 리디렉션도 처리한다).
+//! - Windows(일반 앱, 서버 앱): 화면 위에 알림을 띄우고, 사용자가 '업데이트'를 누르면 새 exe를 실행 파일 옆에 받아
+//!   SHA-256을 맞춰 보고, 지금 실행 파일을 `<이름>-old.exe`로 옮긴 뒤(실행 중인 exe도 이름은 바꿀 수 있다) 새 exe를
+//!   그 자리에 두고 다시 켠다. 옛 파일은 다음에 켤 때 지운다.
+//! - Linux 서버(`--auto-update`): 화면이 없으므로 스스로 받아 지문을 맞춰 보고 실행 파일을 바꾼 뒤, 서버를 멈추고
+//!   같은 인자로 자기 자신을 다시 실행한다(같은 프로세스 번호라 터미널, systemd 어느 쪽에서 켰든 그대로 이어진다).
+//!
+//! 내려받기는 Windows에 들어 있는 curl.exe, Linux에서는 curl(없으면 wget)을 쓴다(TLS 의존성을 넣지 않으려고).
 
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
@@ -16,16 +20,32 @@ use std::time::Duration;
 /// 릴리스를 올리는 GitHub 저장소.
 const REPO: &str = "yhback/pc-remote";
 
+/// 확인 간격.
+const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
+
 /// 이 판이 받을 릴리스 파일 이름.
 pub fn asset_name() -> &'static str {
-    if cfg!(server_edition) { "skylane-server.exe" } else { "skylane.exe" }
+    if cfg!(unix) {
+        "skylane-server-linux"
+    } else if cfg!(server_edition) {
+        "skylane-server.exe"
+    } else {
+        "skylane.exe"
+    }
+}
+
+fn log(msg: &str) {
+    #[cfg(windows)]
+    crate::diag::log(msg);
+    #[cfg(not(windows))]
+    println!("{msg}");
 }
 
 /// 가장 새 릴리스에 대해 알아낸 것.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Latest {
     pub version: String,
-    /// 이 판 exe의 SHA-256(16진수 소문자).
+    /// 이 판 실행 파일의 SHA-256(16진수 소문자).
     pub sha256: String,
 }
 
@@ -39,7 +59,7 @@ pub enum Status {
     Available(Latest),
     /// 받는 중이다.
     Installing(String),
-    /// 새 exe를 제자리에 두었다. 이 프로그램을 끝내고 새 것을 켜면 된다.
+    /// 새 실행 파일을 제자리에 두었다. 이 프로그램을 끝내고 새 것을 켜면 된다.
     Ready(PathBuf),
     /// 받거나 바꾸지 못했다(사용자에게 보일 글).
     Failed(String),
@@ -57,7 +77,8 @@ fn set_status(s: Status) {
     }
 }
 
-/// '나중에'를 누르면 지금 보이는 알림을 닫는다(다음 확인에서 또 새 버전이면 다시 뜬다).
+/// '나중에'나 '닫기'를 누르면 지금 보이는 알림을 닫는다(다음 확인에서 또 새 버전이면 다시 뜬다).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn dismiss() {
     if let Ok(mut g) = STATUS.lock() {
         if matches!(*g, Status::Available(_) | Status::Failed(_)) {
@@ -91,38 +112,67 @@ fn parse_latest(json: &[u8], asset: &str) -> Result<Latest> {
     Ok(Latest { version, sha256 })
 }
 
-fn curl_path() -> PathBuf {
-    let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Windows"));
-    let p = root.join("System32").join("curl.exe");
-    if p.exists() { p } else { PathBuf::from("curl.exe") }
+/// 명령을 돌려 결과를 받는다. Windows에서는 검은 창이 뜨지 않게 한다.
+fn run_tool(mut cmd: std::process::Command, name: &str) -> Result<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let o = cmd.output().map_err(|e| anyhow!("내려받기 도구({name})를 실행하지 못했어요: {e}"))?;
+    if !o.status.success() {
+        let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+        bail!("내려받지 못했어요({name} {}){}", o.status.code().unwrap_or(-1), if err.is_empty() { String::new() } else { format!(": {err}") });
+    }
+    Ok(o.stdout)
 }
 
-/// curl.exe로 `url`을 받는다. `out`이 있으면 그 파일에 쓰고, 없으면 받은 내용을 돌려준다.
-fn curl(url: &str, out: Option<&Path>, max_secs: u32) -> Result<Vec<u8>> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = std::process::Command::new(curl_path());
+fn curl_cmd(url: &str, out: Option<&Path>, max_secs: u32) -> std::process::Command {
+    #[cfg(windows)]
+    let exe = {
+        let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Windows"));
+        let p = root.join("System32").join("curl.exe");
+        if p.exists() { p } else { PathBuf::from("curl.exe") }
+    };
+    #[cfg(not(windows))]
+    let exe = PathBuf::from("curl");
+    let mut cmd = std::process::Command::new(exe);
     cmd.args(["-fsSL", "--retry", "2", "--connect-timeout", "15", "--max-time", &max_secs.to_string()]);
     if let Some(o) = out {
         cmd.arg("-o").arg(o);
     }
-    cmd.arg(url).creation_flags(CREATE_NO_WINDOW);
-    let o = cmd.output().map_err(|e| anyhow!("내려받기 도구(curl.exe)를 실행하지 못했어요: {e}"))?;
-    if !o.status.success() {
-        let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-        bail!("내려받지 못했어요({}){}", o.status.code().unwrap_or(-1), if err.is_empty() { String::new() } else { format!(": {err}") });
+    cmd.arg(url);
+    cmd
+}
+
+/// `url`을 받는다. `out`이 있으면 그 파일에 쓰고, 없으면 받은 내용을 돌려준다.
+fn fetch(url: &str, out: Option<&Path>, max_secs: u32) -> Result<Vec<u8>> {
+    let r = run_tool(curl_cmd(url, out, max_secs), "curl");
+    // Linux에서 curl이 없으면 wget을 쓴다.
+    #[cfg(not(windows))]
+    if r.as_ref().is_err_and(|e| e.to_string().contains("실행하지 못했어요")) {
+        let mut cmd = std::process::Command::new("wget");
+        cmd.args(["-q", "--tries=3", "--timeout=30", "-O"]);
+        match out {
+            Some(o) => cmd.arg(o),
+            None => cmd.arg("-"),
+        };
+        cmd.arg(url);
+        return run_tool(cmd, "wget").context("curl도 wget도 쓸 수 없어요(sudo apt install curl)");
     }
-    Ok(o.stdout)
+    r
 }
 
 /// 가장 새 릴리스를 확인한다. 지금보다 새 버전이면 Some.
 pub fn check() -> Result<Option<Latest>> {
     let url = format!("https://github.com/{REPO}/releases/latest/download/latest.json");
-    let latest = parse_latest(&curl(&url, None, 30)?, asset_name())?;
+    let latest = parse_latest(&fetch(&url, None, 30)?, asset_name())?;
     Ok(is_newer(&latest.version, env!("CARGO_PKG_VERSION")).then_some(latest))
 }
 
-/// 켜질 때 한 번, 그 뒤 6시간마다 확인한다. 상태가 바뀌면 `changed`를 부른다(화면 다시 그리기).
+/// 켜질 때 한 번(10초 뒤), 그 뒤 6시간마다 확인한다. 새 버전을 찾으면 상태를 `Available`로 두고 `changed`를 부른다.
+#[cfg(windows)]
 pub fn start_checker(changed: impl Fn() + Send + 'static) {
     let _ = std::thread::Builder::new().name("skylane-update-check".into()).spawn(move || {
         // 시작 직후의 바쁜 때(로그인, 공유 시작)를 피한다.
@@ -132,24 +182,26 @@ pub fn start_checker(changed: impl Fn() + Send + 'static) {
                 Ok(Some(l)) => {
                     let busy = matches!(status(), Status::Installing(_) | Status::Ready(_));
                     if !busy && status() != Status::Available(l.clone()) {
-                        crate::diag::log(&format!("새 버전 있음: {} (지금 {})", l.version, env!("CARGO_PKG_VERSION")));
+                        log(&format!("새 버전 있음: {} (지금 {})", l.version, env!("CARGO_PKG_VERSION")));
                         set_status(Status::Available(l));
                         changed();
                     }
                 }
                 Ok(None) => {}
                 // 확인 실패(인터넷 없음 등)는 화면에 띄우지 않는다. 다음에 다시 확인한다.
-                Err(e) => crate::diag::log(&format!("업데이트 확인 실패: {e:#}")),
+                Err(e) => log(&format!("업데이트 확인 실패: {e:#}")),
             }
-            std::thread::sleep(Duration::from_secs(6 * 3600));
+            std::thread::sleep(CHECK_EVERY);
         }
     });
 }
 
-/// `exe` 옆에 두는 파일들: 받는 중인 새 exe, 옮겨 둔 옛 exe.
+/// `exe` 옆에 두는 파일들: 받는 중인 새 실행 파일, 옮겨 둔 옛 실행 파일(Windows만 쓴다).
 fn side_paths(exe: &Path) -> (PathBuf, PathBuf) {
-    let stem = exe.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "skylane".into());
-    (exe.with_file_name(format!("{stem}-update.exe")), exe.with_file_name(format!("{stem}-old.exe")))
+    let name = exe.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "skylane".into());
+    let stem = name.strip_suffix(".exe").unwrap_or(&name).to_string();
+    let ext = if name.ends_with(".exe") { ".exe" } else { "" };
+    (exe.with_file_name(format!("{stem}-update{ext}")), exe.with_file_name(format!("{stem}-old{ext}")))
 }
 
 fn sha256_hex(path: &Path) -> Result<String> {
@@ -157,49 +209,75 @@ fn sha256_hex(path: &Path) -> Result<String> {
     Ok(Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// 새 exe를 받아 지문을 맞춰 보고 지금 실행 파일 자리에 둔다. 다 되면 지금 실행 파일 경로를 돌려준다.
-fn install_now(l: &Latest) -> Result<PathBuf> {
-    let exe = std::env::current_exe().context("실행 파일 위치를 알 수 없어요")?;
-    let (new, old) = side_paths(&exe);
+/// 새 실행 파일을 `exe` 옆에 받아 지문을 맞춰 본다. 맞으면 받은 파일 경로.
+fn download_verified(l: &Latest, exe: &Path) -> Result<PathBuf> {
+    let (new, _) = side_paths(exe);
     let url = format!("https://github.com/{REPO}/releases/download/v{}/{}", l.version, asset_name());
     let _ = std::fs::remove_file(&new);
-    curl(&url, Some(&new), 600).map_err(|e| {
+    if let Err(e) = fetch(&url, Some(&new), 600) {
         let _ = std::fs::remove_file(&new);
-        e
-    })?;
+        return Err(e);
+    }
     let got = sha256_hex(&new).context("받은 파일을 읽지 못했어요")?;
     if got != l.sha256 {
         let _ = std::fs::remove_file(&new);
         bail!("받은 파일의 지문이 맞지 않아 업데이트하지 않았어요(받는 중 깨졌거나 바뀐 파일)");
     }
+    Ok(new)
+}
+
+fn dir_of(exe: &Path) -> String {
+    exe.parent().map(|p| p.display().to_string()).unwrap_or_default()
+}
+
+/// 새 실행 파일을 받아 지문을 맞춰 보고 `exe` 자리에 둔다. 다 되면 `exe`를 돌려준다.
+#[cfg(windows)]
+fn install_now(l: &Latest, exe: &Path) -> Result<PathBuf> {
+    let new = download_verified(l, exe)?;
+    let (_, old) = side_paths(exe);
     // 실행 중인 exe는 지울 수 없지만 이름은 바꿀 수 있다.
     let _ = std::fs::remove_file(&old);
-    std::fs::rename(&exe, &old).with_context(|| {
+    if let Err(e) = std::fs::rename(exe, &old) {
         let _ = std::fs::remove_file(&new);
-        format!("실행 파일을 바꾸지 못했어요. 이 폴더에 쓸 수 있는지 확인하세요({})", exe.parent().map(|p| p.display().to_string()).unwrap_or_default())
-    })?;
-    if let Err(e) = std::fs::rename(&new, &exe) {
-        let _ = std::fs::rename(&old, &exe);
+        bail!("실행 파일을 바꾸지 못했어요. 이 폴더에 쓸 수 있는지 확인하세요({}): {e}", dir_of(exe));
+    }
+    if let Err(e) = std::fs::rename(&new, exe) {
+        let _ = std::fs::rename(&old, exe);
         let _ = std::fs::remove_file(&new);
         bail!("새 실행 파일을 제자리에 두지 못했어요: {e}");
     }
-    Ok(exe)
+    Ok(exe.to_path_buf())
 }
 
-/// 업데이트를 시작한다(받기는 따로 스레드에서). 끝나면 상태가 `Ready`나 `Failed`가 되고 `changed`를 부른다.
+/// Linux: 실행 권한을 주고 같은 폴더 안에서 이름을 바꿔 한 번에 갈아 끼운다(돌고 있는 프로그램은 옛 파일을 그대로 쓴다).
+#[cfg(not(windows))]
+fn install_now(l: &Latest, exe: &Path) -> Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let new = download_verified(l, exe)?;
+    let mode = std::fs::metadata(exe).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o755) | 0o100;
+    std::fs::set_permissions(&new, std::fs::Permissions::from_mode(mode)).context("받은 파일에 실행 권한을 주지 못했어요")?;
+    if let Err(e) = std::fs::rename(&new, exe) {
+        let _ = std::fs::remove_file(&new);
+        bail!("실행 파일을 바꾸지 못했어요. 이 폴더에 쓸 수 있는지 확인하세요({}): {e}", dir_of(exe));
+    }
+    Ok(exe.to_path_buf())
+}
+
+/// Windows: 업데이트를 시작한다(받기는 따로 스레드에서). 끝나면 상태가 `Ready`나 `Failed`가 되고 `changed`를 부른다.
+#[cfg(windows)]
 pub fn install(l: Latest, changed: impl Fn() + Send + 'static) {
     if matches!(status(), Status::Installing(_) | Status::Ready(_)) {
         return;
     }
     set_status(Status::Installing(l.version.clone()));
     let _ = std::thread::Builder::new().name("skylane-update".into()).spawn(move || {
-        let s = match install_now(&l) {
+        let s = match std::env::current_exe().context("실행 파일 위치를 알 수 없어요").and_then(|exe| install_now(&l, &exe)) {
             Ok(exe) => {
-                crate::diag::log(&format!("업데이트 받음: {} -> {}", env!("CARGO_PKG_VERSION"), l.version));
+                log(&format!("업데이트 받음: {} -> {}", env!("CARGO_PKG_VERSION"), l.version));
                 Status::Ready(exe)
             }
             Err(e) => {
-                crate::diag::log(&format!("업데이트 실패: {e:#}"));
+                log(&format!("업데이트 실패: {e:#}"));
                 Status::Failed(format!("{e:#}"))
             }
         };
@@ -208,8 +286,9 @@ pub fn install(l: Latest, changed: impl Fn() + Send + 'static) {
     });
 }
 
-/// 제자리에 둔 새 exe를 켠다(앞의 것이 끝나기를 기다렸다 자리를 잡는 `--relaunch`로). 부른 쪽은 바로 끝내야 한다.
+/// Windows: 제자리에 둔 새 exe를 켠다(앞의 것이 끝나기를 기다렸다 자리를 잡는 `--relaunch`로). 부른 쪽은 바로 끝내야 한다.
 /// 이 프로그램이 관리자 권한이면 새 것도 관리자 권한으로 켜진다.
+#[cfg(windows)]
 pub fn relaunch(exe: &Path, minimized: bool) -> Result<()> {
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["gui", "--relaunch"]);
@@ -237,6 +316,47 @@ pub fn cleanup() {
     }
 }
 
+/// Linux 서버: 켜질 때와 6시간마다 확인해서 새 버전이면 실행 파일을 바꾸고 서버를 멈춘다(`STOP`).
+/// 서버가 멈추면 `main`이 `take_ready`로 알아채 같은 인자로 다시 실행한다. `exe`는 시작할 때 구한 실행 파일 경로
+/// (파일을 바꾼 뒤에는 /proc/self/exe가 지워진 옛 파일을 가리키므로 미리 구해 둔다).
+#[cfg(not(windows))]
+pub fn start_auto_updater(exe: PathBuf) {
+    let _ = std::thread::Builder::new().name("skylane-update".into()).spawn(move || {
+        std::thread::sleep(Duration::from_secs(10));
+        loop {
+            match check() {
+                Ok(Some(l)) => {
+                    println!("새 버전 {}이 있어 받습니다(지금 {})", l.version, env!("CARGO_PKG_VERSION"));
+                    match install_now(&l, &exe) {
+                        Ok(exe) => {
+                            println!("새 버전 {}으로 바꿨습니다. 서버를 다시 켭니다.", l.version);
+                            set_status(Status::Ready(exe));
+                            crate::STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+                            return;
+                        }
+                        Err(e) => println!("업데이트하지 못했습니다: {e:#}"),
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => println!("업데이트 확인 실패(다음에 다시 확인합니다): {e:#}"),
+            }
+            std::thread::sleep(CHECK_EVERY);
+        }
+    });
+}
+
+/// 업데이트로 바꾼 실행 파일이 있으면 그 경로(서버를 멈춘 이유가 업데이트인지 보려고).
+#[cfg(not(windows))]
+pub fn take_ready() -> Option<PathBuf> {
+    match std::mem::take(&mut *STATUS.lock().ok()?) {
+        Status::Ready(p) => Some(p),
+        other => {
+            set_status(other);
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,10 +376,15 @@ mod tests {
     #[test]
     fn latest_json_parsing() {
         let h = "AB".repeat(32);
-        let json = format!(r#"{{"version":"0.2.22","files":{{"skylane.exe":"{h}","skylane-server.exe":"{}"}}}}"#, "cd".repeat(32));
+        let json = format!(
+            r#"{{"version":"0.2.22","files":{{"skylane.exe":"{h}","skylane-server.exe":"{}","skylane-server-linux":"{}"}}}}"#,
+            "cd".repeat(32),
+            "ef".repeat(32)
+        );
         let l = parse_latest(json.as_bytes(), "skylane.exe").unwrap();
         assert_eq!(l, Latest { version: "0.2.22".into(), sha256: "ab".repeat(32) });
         assert_eq!(parse_latest(json.as_bytes(), "skylane-server.exe").unwrap().sha256, "cd".repeat(32));
+        assert_eq!(parse_latest(json.as_bytes(), "skylane-server-linux").unwrap().sha256, "ef".repeat(32));
         assert!(parse_latest(json.as_bytes(), "other.exe").is_err());
         assert!(parse_latest(br#"{"version":"0.2.22","files":{"skylane.exe":"xyz"}}"#, "skylane.exe").is_err());
         assert!(parse_latest(b"not json", "skylane.exe").is_err());
@@ -267,8 +392,10 @@ mod tests {
 
     #[test]
     fn side_files_sit_next_to_exe() {
-        let (new, old) = side_paths(Path::new("C:\\Tools\\skylane.exe"));
-        assert_eq!(new, PathBuf::from("C:\\Tools\\skylane-update.exe"));
-        assert_eq!(old, PathBuf::from("C:\\Tools\\skylane-old.exe"));
+        let base = Path::new("tools");
+        let (new, old) = side_paths(&base.join("skylane.exe"));
+        assert_eq!((new, old), (base.join("skylane-update.exe"), base.join("skylane-old.exe")));
+        let (new, old) = side_paths(&base.join("skylane"));
+        assert_eq!((new, old), (base.join("skylane-update"), base.join("skylane-old")));
     }
 }

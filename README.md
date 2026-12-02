@@ -192,7 +192,9 @@ Ctrl이나 Alt가 꼭 들어가야 하고, 같은 키를 두 일에 쓸 수 없�
 PC에 빌드 도구가 없으면 거기서 `skylane.exe`, `skylane-server.exe`를 내려받으면 된다.
 릴리스에는 `latest.json`(버전과 exe마다의 SHA-256)도 함께 올라간다. 일반 앱(0.2.22부터)은 켤 때와 6시간마다 이것을 읽어
 Cargo.toml 버전이 더 높으면 화면 위에 알림을 띄우고, '업데이트'를 누르면 받아서 지문을 맞춰 본 뒤 바꿔 끼우고 다시 켠다(`src/update.rs`).
-그래서 사용자에게 새 버전을 보내려면 **Cargo.toml 버전을 올려서** push해야 한다. 서버 앱은 아직 직접 바꿔야 한다.
+Windows 서버 앱(0.2.23부터)도 같다. Ubuntu용 서버 실행 파일(`skylane-server-linux`)도 함께 올라가고, `--auto-update`로 켜 두면
+스스로 받아 바꾸고 다시 켜진다([Ubuntu 실행 방법](skylane-server/README.md)).
+그래서 사용자에게 새 버전을 보내려면 **Cargo.toml 버전을 올려서** push해야 한다.
 Cargo.toml 버전을 올리지 않고 다시 push하면 같은 버전 항목의 파일이 새것으로 바뀐다. 빌드 진행과 결과는 저장소의 Actions 탭에서 본다.
 
 직접 빌드하려면:

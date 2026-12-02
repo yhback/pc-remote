@@ -13,6 +13,16 @@ pub struct Release {
 /// 새 버전이 맨 앞.
 pub const RELEASES: &[Release] = &[
     Release {
+        version: "0.2.23",
+        date: "2026-12-02",
+        title: "서버 앱도 새 버전으로 업데이트해요(Windows, Ubuntu)",
+        items: &[
+            "신규: Windows 서버 앱(Skylane Server)도 새 버전이 나오면 화면 위에 알림이 뜨고 '업데이트'로 바꿔요. 서버는 몇 초 꺼졌다 켜지고, 켜진 PC들은 20초쯤 뒤 알아서 다시 붙어요.",
+            "신규: Ubuntu용 서버 실행 파일(skylane-server-linux)을 릴리스에 함께 올려요. --auto-update로 켜 두면 새 버전이 나왔을 때 스스로 받아 바꾸고 다시 켜져요.",
+            "Windows 서버 앱은 이 버전(0.2.23)으로 한 번 직접 바꿔야 그다음부터 앱에서 업데이트돼요. 일반 앱은 0.2.22부터 앱에서 업데이트돼요.",
+        ],
+    },
+    Release {
         version: "0.2.22",
         date: "2026-12-02",
         title: "앱에서 바로 새 버전으로 업데이트해요",

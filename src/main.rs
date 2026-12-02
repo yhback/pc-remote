@@ -45,7 +45,7 @@ mod sas;
 mod screen;
 #[cfg(windows)]
 mod ui;
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod update;
 #[cfg(windows)]
 mod viewer;
@@ -87,6 +87,10 @@ struct ServerArgs {
     /// 이 시간(초)이 지나면 스스로 끝낸다
     #[arg(long)]
     secs: Option<u64>,
+    /// 켤 때와 6시간마다 GitHub 릴리스를 확인해, 새 버전이면 실행 파일을 바꾸고 같은 인자로 다시 켠다
+    #[cfg(unix)]
+    #[arg(long)]
+    auto_update: bool,
 }
 
 impl ServerArgs {
@@ -104,7 +108,22 @@ impl ServerArgs {
 fn main() -> Result<()> {
     let args = ServerArgs::parse();
     ctrlc::set_handler(|| STOP.store(true, Ordering::SeqCst)).context("서버 종료 신호를 등록하지 못했습니다")?;
-    args.run()
+    update::cleanup();
+    if args.auto_update {
+        // 실행 파일을 바꾸고 나면 /proc/self/exe가 지워진 옛 파일을 가리키므로 경로를 미리 구해 둔다.
+        match std::env::current_exe() {
+            Ok(exe) => update::start_auto_updater(exe),
+            Err(e) => println!("실행 파일 위치를 알 수 없어 자동 업데이트를 끕니다: {e}"),
+        }
+    }
+    let r = args.run();
+    // 자동 업데이트로 실행 파일을 바꿔서 멈춘 것이면 같은 인자로 새 실행 파일을 다시 실행한다(프로세스 번호는 그대로).
+    if let Some(exe) = update::take_ready() {
+        use std::os::unix::process::CommandExt;
+        let err = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).exec();
+        anyhow::bail!("새 버전을 다시 실행하지 못했습니다({}): {err}", exe.display());
+    }
+    r
 }
 
 #[cfg(windows)]
@@ -418,7 +437,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             relaunch,
         } => {
             if cfg!(server_edition) {
-                return ui::run_server(ui::ServerOpts { minimized, shots });
+                return ui::run_server(ui::ServerOpts { minimized, shots, relaunch });
             }
             ui::run(ui::UiOpts {
                 minimized,
