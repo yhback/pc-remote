@@ -48,6 +48,8 @@ jobs:
         env:
           CARGO_TERM_COLOR: never
         run: |
+          # Actions의 bash는 -e -o pipefail로 돌아 시험이 실패하면 바로 끝난다. 실패 내용을 모으려고 끈다.
+          set +e +o pipefail
           cargo test --release 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tee test.log
           code=${PIPESTATUS[0]}
           if [ "$code" != 0 ]; then
