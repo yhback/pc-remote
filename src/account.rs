@@ -437,6 +437,34 @@ pub fn local_candidates(sock: &UdpSocket, server: SocketAddr) -> Vec<SocketAddr>
     }
 }
 
+/// 공유기 안쪽에서만 쓰는 주소(사설, 자기 자신, 자동 할당)인가.
+fn is_inner(ip: Ipv4Addr) -> bool {
+    ip.is_private() || ip.is_loopback() || ip.is_link_local()
+}
+
+/// 서버가 알려 준 상대 주소(`addrs`)에, 서버와 같은 공유기 뒤에 있는 상대를 밖에서 찾아갈 후보 주소를 더한다.
+///
+/// 상대 PC가 계정 서버와 같은 PC(또는 같은 내부망)에 있고 서버에 내부 주소로 로그인하면, 서버에는 그 PC의 내부 주소만
+/// 보인다. 그러면 밖에 있는 쪽은 갈 수 없는 내부 주소만 받아 직접 연결이 늘 실패하고 서버 중계로 갔다.
+/// 내가 서버에 공인 주소로 닿아 있는데 받은 주소가 모두 내부 주소라면 상대는 서버와 같은 공유기 뒤에 있는 것이므로,
+/// '서버의 공인 IP + 상대의 포트'도 가 본다. 상대가 내 쪽으로 길을 내는 패킷을 보내면 공유기가 보통 같은 포트로
+/// 내보내서 이 주소로 길이 난다. 공유기가 포트를 바꾸면 안 되고, 그때는 전처럼 중계로 간다.
+pub fn with_server_side(addrs: Vec<SocketAddr>, server: SocketAddr) -> Vec<SocketAddr> {
+    let SocketAddr::V4(srv) = server else { return addrs };
+    let inner_only = !addrs.is_empty() && addrs.iter().all(|a| matches!(a, SocketAddr::V4(a) if is_inner(*a.ip())));
+    if is_inner(*srv.ip()) || !inner_only {
+        return addrs;
+    }
+    let mut out = addrs.clone();
+    for a in &addrs {
+        let cand = SocketAddr::V4(SocketAddrV4::new(*srv.ip(), a.port()));
+        if cand != server && !out.contains(&cand) {
+            out.push(cand);
+        }
+    }
+    out
+}
+
 // ---------- 저장 ----------
 
 /// 로그인 정보. 비밀번호는 저장하지 않고 열쇠만 저장한다. 파일은 Windows 사용자 계정에 묶어 암호화한다(DPAPI).
@@ -554,6 +582,17 @@ mod tests {
             assert_eq!(Msg::decode(&m.encode()), Some(m));
         }
         assert_eq!(Msg::decode(&[S_PEER, 1, 2]), None, "잘린 메시지는 버린다");
+        // 상대가 서버와 같은 공유기 뒤에 있어 내부 주소만 받았으면 '서버 공인 IP + 상대 포트'를 더한다.
+        let srv: SocketAddr = "203.0.113.50:47700".parse().unwrap();
+        let cand: SocketAddr = "203.0.113.50:5000".parse().unwrap();
+        assert_eq!(with_server_side(vec![a], srv), vec![a, cand]);
+        assert_eq!(with_server_side(vec![a, a], srv), vec![a, a, cand], "같은 후보는 한 번만");
+        assert_eq!(with_server_side(vec![b, a], srv), vec![b, a], "상대의 공인 주소를 알면 그대로");
+        assert!(with_server_side(Vec::new(), srv).is_empty());
+        let lan_srv: SocketAddr = "192.168.0.2:47700".parse().unwrap();
+        assert_eq!(with_server_side(vec![a], lan_srv), vec![a], "서버에 내부 주소로 닿아 있으면 그대로");
+        let same_port: SocketAddr = "192.168.0.7:47700".parse().unwrap();
+        assert_eq!(with_server_side(vec![same_port], srv), vec![same_port], "서버 자신의 주소는 후보가 아니다");
         assert_eq!(unhex::<4>(&hex(&[0, 1, 0xab, 0xff])), Some([0, 1, 0xab, 0xff]));
     }
 

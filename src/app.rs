@@ -335,7 +335,8 @@ fn connect(opts: &AppOpts, login: &Login, dev: &Device) -> Result<()> {
     })??;
     let route = Route {
         sock,
-        direct: if opts.force_relay { Vec::new() } else { addrs },
+        // 상대가 서버와 같은 공유기 뒤에 있어 내부 주소만 받았으면 서버의 공인 IP로도 가 본다(직접 연결이 되게).
+        direct: if opts.force_relay { Vec::new() } else { account::with_server_side(addrs, login.server) },
         relay: Some(Path::Relay { server: login.server, conn }),
         psk: account::peer_psk(&login.keys.e2e),
         label: dev.name.clone(),

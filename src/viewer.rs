@@ -1689,6 +1689,19 @@ mod logic {
         matches!(vk, 0x15 | 0x19)
     }
 
+    /// 한/영, 한자 키의 '눌린 채' 상태를 이만큼(ms) 조용하면 믿지 않는다. 키를 누르고 있을 때 Windows가 반복해 보내는 누름은
+    /// 길어야 1초 뒤에 시작해 0.5초 안쪽 간격으로 오므로, 이보다 오래 조용했다면 떼는 사건을 놓친 것이다.
+    pub const IME_HELD_STALE_MS: u32 = 1500;
+
+    /// 한/영, 한자 키를 누르는 사건이 새로 누른 것인가(원격에 한 번 보낸다), 누르고 있어서 반복해 들어온 것인가(막기만 한다).
+    /// `held`: 앞서 누른 뒤 떼는 사건을 아직 못 봤다. `up_seen`: 이 키의 떼는 사건을 한 번이라도 봤다.
+    /// `gap_ms`: 바로 앞의 누르는 사건부터 지난 시간.
+    /// 한/영, 한자 키가 떼는 신호를 내지 않는 키보드에서는 `held`가 풀리지 않는다. 그런 키는 반복 누름도 내지 않으므로,
+    /// 떼는 사건을 본 적이 없으면 누름마다 새로 누른 것으로 본다. 본 적이 있어도 오래 조용했으면(떼는 사건을 놓침) 새로 누른 것이다.
+    pub fn ime_press_is_new(held: bool, up_seen: bool, gap_ms: u32) -> bool {
+        !held || !up_seen || gap_ms > IME_HELD_STALE_MS
+    }
+
     /// 눌린 키(`state`, `hotkey::pack_state` 모양)를 어디서 처리할까. `combo`는 설정의 '원격 한/영 전환' 키(0이면 없음).
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum ImeRoute {
@@ -2542,6 +2555,13 @@ mod win {
     static IME_EXT: [std::sync::atomic::AtomicBool; 2] = [const { std::sync::atomic::AtomicBool::new(false) }; 2];
     // 설정의 '원격 PC 한/영 전환' 키(`Hotkey::pack`, 0이면 없음). 기본은 한/영 키 하나. 훅 스레드가 `logic::ime_route`로 판단한다.
     static IME_COMBO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    // 한/영(0), 한자(1) 키: 마지막으로 누르는 사건이 온 시각(ms), 떼는 사건을 본 적이 있는가, 누르는 사건을 본 적이 있는가.
+    // 한/영, 한자 키가 누르는 신호만 내고 떼는 신호를 내지 않는 키보드가 있고, 떼는 사건을 훅이 놓칠 수도 있다. 그러면
+    // '눌린 채'가 풀리지 않아 한/영이 한 번만 원격으로 가고 그 뒤로는 막히기만 했다. 이 값들로 그런 경우를 가려낸다.
+    static IME_LAST_DOWN: [std::sync::atomic::AtomicU32; 2] = [const { std::sync::atomic::AtomicU32::new(0) }; 2];
+    static IME_UP_SEEN: [std::sync::atomic::AtomicBool; 2] = [const { std::sync::atomic::AtomicBool::new(false) }; 2];
+    static IME_DOWN_SEEN: [std::sync::atomic::AtomicBool; 2] = [const { std::sync::atomic::AtomicBool::new(false) }; 2];
+    static IME_T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     /// `GRAB_MACRO`에 넣는 '원격 한/영 전환' 사건 번호(0~2는 원격용 단축키).
     pub const MACRO_IME: u8 = 3;
 
@@ -2938,6 +2958,20 @@ mod win {
                 // 전체 화면이 되기 전부터 눌려 있던 수식 키(Ctrl+Shift+F의 Ctrl 등)는 이 PC가 이미 누른 줄 안다:
                 // 반복과 떼기를 그대로 보내야 이 PC에 눌린 채로 남지 않는다.
                 let os_has = down && !held && super::logic::is_grab_modifier(vk) && super::key_down(vk);
+                // 한/영, 한자 키: 누르는 사건 사이의 시간과, 떼는 사건/누르는 사건을 본 적이 있는지 적어 둔다(아래 `ime_press_is_new`).
+                let ime_i = (vk == 0x19) as usize;
+                let ime_key = super::logic::is_ime_key(vk) && !injected;
+                let mut ime_gap = 0u32;
+                if ime_key {
+                    if down {
+                        IME_DOWN_SEEN[ime_i].store(true, std::sync::atomic::Ordering::SeqCst);
+                        let now_ms = IME_T0.get_or_init(std::time::Instant::now).elapsed().as_millis() as u32;
+                        ime_gap = now_ms.wrapping_sub(IME_LAST_DOWN[ime_i].swap(now_ms, std::sync::atomic::Ordering::SeqCst));
+                    } else {
+                        IME_UP_SEEN[ime_i].store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+                let ime_up_seen = IME_UP_SEEN[ime_i].load(std::sync::atomic::Ordering::SeqCst);
                 // 원격용 단축키(Win+Alt+D, Alt+Shift+Tab 등): 마지막 키를 이 PC가 못 쓰게 막고 원격 PC로 보낼 사건만 남긴다.
                 // Windows 키는 이미 가로채 눌려 있으므로 `GRAB_HELD`로 본다. 떼는 키는 누를 때 막았던 것만 막는다.
                 if !down && MACRO_HELD[vk as usize].swap(false, std::sync::atomic::Ordering::SeqCst) {
@@ -2973,7 +3007,11 @@ mod win {
                         let shift = super::key_down(0x10);
                         let state = crate::hotkey::pack_state(vk, ctrl, alt_s, shift, win_s);
                         if super::logic::ime_route(state, combo) == super::logic::ImeRoute::Toggle {
-                            if !MACRO_HELD[vk as usize].swap(true, std::sync::atomic::Ordering::SeqCst) {
+                            // 누르고 있어서 반복해 들어온 누름은 막기만 한다. 조합의 마지막 키가 한/영이면 떼는 사건이 안 오는
+                            // 키보드에서도 다음 누름이 다시 원격으로 가도록 `ime_press_is_new`로 가린다.
+                            let was = MACRO_HELD[vk as usize].swap(true, std::sync::atomic::Ordering::SeqCst);
+                            let fresh = if ime_key { super::logic::ime_press_is_new(was, ime_up_seen, ime_gap) } else { !was };
+                            if fresh {
                                 if vk == 0x15 {
                                     IME_EXT[0].store(k.flags.0 & LLKHF_EXTENDED.0 != 0, std::sync::atomic::Ordering::SeqCst);
                                 }
@@ -2995,42 +3033,49 @@ mod win {
                 // 원격 PC로만 보낸다(Chrome 원격 데스크톱처럼 원격 쪽 한/영이 바뀐다). 그 밖의 창이 앞이면 손대지 않아 이 PC가 쓴다.
                 // 눌림 상태(`GRAB_HELD`)가 앞창이 바뀐 뒤에도 남아 이 PC의 한/영까지 계속 막는 일이 없게, 앞이 아니면 풀어 준다.
                 // 한/영 키는 '원격 한/영 전환'이 한/영 키 하나(기본)일 때 이렇게 보낸다. 조합(Ctrl+한/영 등)으로 정했으면 한/영 키 혼자는 이 PC가 쓴다.
-                if super::logic::is_ime_key(vk) && !injected {
+                //
+                // 원격에는 누를 때 '눌렀다 뗌'을 한 번에 보내고, 진짜 떼는 사건은 막기만 한다. 떼는 사건을 기다렸다 보내면,
+                // 떼는 신호를 내지 않는 키보드이거나 떼는 사건을 훅이 놓쳤을 때 눌린 채로 남아 그 뒤의 한/영이 모두 막혔다
+                // (한 번만 바뀌고 그 뒤로 안 바뀌던 문제).
+                if ime_key {
                     let front = fg == GRAB_TOP.load(std::sync::atomic::Ordering::SeqCst) || is_own_window(HWND(fg as _));
                     let mode_ok = vk == 0x19 || combo == alone;
                     let usable = front && IME_SEND.load(std::sync::atomic::Ordering::SeqCst) && mode_ok;
+                    let down_seen = IME_DOWN_SEEN[ime_i].load(std::sync::atomic::Ordering::SeqCst);
                     let mut take = false;
+                    // 원격으로 '눌렀다 뗌'을 보낼까.
+                    let mut tap = false;
                     if down {
                         if usable {
                             take = true;
-                            if !held {
-                                IME_EXT[(vk == 0x19) as usize].store(k.flags.0 & LLKHF_EXTENDED.0 != 0, std::sync::atomic::Ordering::SeqCst);
-                                GRAB_HELD[vk as usize].store(true, std::sync::atomic::Ordering::SeqCst);
-                                if let Ok(mut q) = GRAB_Q.lock() {
-                                    q.push((vk, true));
-                                }
-                            }
+                            tap = super::logic::ime_press_is_new(held, ime_up_seen, ime_gap);
+                            GRAB_HELD[vk as usize].store(true, std::sync::atomic::Ordering::SeqCst);
                         } else if held {
                             GRAB_HELD[vk as usize].store(false, std::sync::atomic::Ordering::SeqCst);
-                            if let Ok(mut q) = GRAB_Q.lock() {
-                                q.push((vk, false));
-                            }
                         }
                     } else if held {
                         take = true;
                         GRAB_HELD[vk as usize].store(false, std::sync::atomic::Ordering::SeqCst);
+                    } else if usable && !down_seen {
+                        // 누르는 사건 없이 떼는 사건만 내는 키보드: 떼는 사건을 한 번 누른 것으로 본다.
+                        take = true;
+                        tap = true;
+                    }
+                    if tap {
+                        IME_EXT[ime_i].store(k.flags.0 & LLKHF_EXTENDED.0 != 0, std::sync::atomic::Ordering::SeqCst);
                         if let Ok(mut q) = GRAB_Q.lock() {
+                            q.push((vk, true));
                             q.push((vk, false));
                         }
                     }
                     keylog(format!(
-                        "vk=0x{vk:02X} {} 스캔=0x{:02X} 확장={} ctrl={ctrl} 앞창=원격화면:{front} 보낼수있음={} 방식={} -> {}",
+                        "vk=0x{vk:02X} {} 스캔=0x{:02X} 확장={} ctrl={ctrl} 앞창=원격화면:{front} 보낼수있음={} 방식={} 눌린채={held} 뗌본적={ime_up_seen} 간격={ime_gap}ms -> {}",
                         if down { "누름" } else { "뗌" },
                         k.scanCode,
                         k.flags.0 & LLKHF_EXTENDED.0 != 0,
                         IME_SEND.load(std::sync::atomic::Ordering::SeqCst),
                         if vk == 0x19 { "한자" } else if combo == alone { "한/영 키로 원격(기본)" } else if combo == 0 { "원격 전환 없음" } else { "조합 키로 원격" },
-                        if take { "원격으로 보냄(이 PC는 안 바뀜)" } else { "이 PC가 처리" }
+                        if tap { "원격으로 보냄(이 PC는 안 바뀜)" } else if take { "막기만 함(반복이거나 떼는 사건)" } else { "이 PC가 처리" }
                     ));
                     if take {
                         return LRESULT(1);
@@ -6304,6 +6349,25 @@ mod tests {
         p.keys[0xA2] = true;
         p.grabbed[0x5B] = true;
         assert_eq!(p.modifier_ups(), vec![key(0xA2, false, false), key(0x5B, false, false)]);
+    }
+
+    /// 한/영 키의 떼는 사건이 오지 않아도(떼는 신호를 내지 않는 키보드, 또는 훅이 놓침) 다음 누름이 다시 원격으로 간다.
+    /// 전에는 눌린 채로 남아 한/영이 한 번만 바뀌고 그 뒤로는 막히기만 했다.
+    #[test]
+    fn ime_press_survives_missing_key_up() {
+        use super::logic::{IME_HELD_STALE_MS, ime_press_is_new};
+        // 처음 누름.
+        assert!(ime_press_is_new(false, false, 0));
+        assert!(ime_press_is_new(false, true, 10));
+        // 떼는 사건을 한 번도 못 본 키보드: 눌린 채로 남아 있어도 누름마다 새 누름이다.
+        assert!(ime_press_is_new(true, false, 200));
+        assert!(ime_press_is_new(true, false, 5000));
+        // 떼는 사건이 오는 키보드: 누르고 있는 동안의 반복(짧은 간격)은 새 누름이 아니다.
+        assert!(!ime_press_is_new(true, true, 30));
+        assert!(!ime_press_is_new(true, true, 1000));
+        assert!(!ime_press_is_new(true, true, IME_HELD_STALE_MS));
+        // 떼는 사건을 놓친 경우: 오래 조용했으면 새 누름이다.
+        assert!(ime_press_is_new(true, true, IME_HELD_STALE_MS + 1));
     }
 
     /// 창 상태를 읽는 길(훅이 못 받은 경우): 조합(Ctrl+한/영)으로 정했으면 그 조합은 원격 전환, 한/영 혼자는 원격에 안 보내고

@@ -914,6 +914,8 @@ impl AccountRx {
             }
             Some(Msg::Incoming { name, addrs, .. }) => {
                 println!("연결 요청: {name}");
+                // 연결하려는 PC가 서버와 같은 공유기 뒤에 있어 내부 주소만 받았으면 서버의 공인 IP 쪽으로도 길을 낸다.
+                let addrs = account::with_server_side(addrs, self.link.server);
                 let now = Instant::now();
                 self.punches.extend(addrs.into_iter().map(|a| (a, 10u8, now)));
             }
