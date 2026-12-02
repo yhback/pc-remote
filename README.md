@@ -188,6 +188,12 @@ Ctrl이나 Alt가 꼭 들어가야 하고, 같은 키를 두 일에 쓸 수 없�
 
 ## 빌드
 
+`main`에 push하면 GitHub Actions가 일반판과 서버판을 빌드해 저장소의 **Releases**(`v<버전>`)에 올린다(`.github/workflows/build.yml`).
+PC에 빌드 도구가 없으면 거기서 `skylane.exe`, `skylane-server.exe`를 내려받으면 된다. 이미 설치된 프로그램이 스스로 업데이트되지는 않는다.
+Cargo.toml 버전을 올리지 않고 다시 push하면 같은 버전 항목의 파일이 새것으로 바뀐다. 빌드 진행과 결과는 저장소의 Actions 탭에서 본다.
+
+직접 빌드하려면:
+
 Rust(MSVC)와 Visual Studio C++ 빌드 도구가 필요하다. `tools/nasm-2.16.03`을 PATH에 넣으면 CPU 압축의 어셈블리 최적화가 함께 빌드된다.
 
 ```
