@@ -62,6 +62,44 @@ UFW를 사용 중이면 `sudo ufw allow 47700/udp`로 기본 포트를 허용한
 
 클라이언트 실행 파일 옆에 `skylane-address.txt`가 있으면 그 파일의 첫 줄을 새 서버 주소로 바꾼다.
 
+## 5. 계정을 DB(MySQL)에서 관리하기
+
+기본은 계정을 파일(`skylane-server.json`)에 둔다. 아래 환경변수를 주고 켜면 계정을 MySQL에 두고, 관리자가 DB에서 계정을 보고 막고 지울 수 있다.
+
+| 환경변수 | 뜻 |
+| --- | --- |
+| `DB_HOST` | DB 서버 주소. 이 값이 있어야 DB를 쓴다(없으면 파일만 쓴다) |
+| `DB_PORT` | 포트(기본 3306) |
+| `DB_SCHEMA` | 스키마(데이터베이스) 이름. `DB_NAME`으로 줘도 된다 |
+| `DB_USER`, `DB_PASSWORD` | DB 계정 |
+
+systemd로 돌릴 때는 `[Service]`에 `EnvironmentFile=/home/사용자이름/skylane/db.env`를 넣고 그 파일에 `DB_HOST=...`처럼 한 줄에 하나씩 적는다(비밀번호가 들어가므로 `chmod 600`). 컨테이너로 돌릴 때는 컨테이너의 환경변수로 준다(저장소 맨 위의 `Dockerfile`).
+
+처음 켜질 때 서버가 표 `skylane_accounts`를 만들고, 파일에 있던 계정 가운데 DB에 없는 것을 한 번 옮겨 넣는다. 그 뒤로 계정 파일은 DB에서 읽은 목록의 사본일 뿐이다(DB에 닿지 않는 채로 서버가 다시 켜져도 로그인은 되게 하려는 것). 고칠 곳은 DB다.
+
+| 열 | 뜻 |
+| --- | --- |
+| `login_id` | 로그인 아이디 |
+| `auth_key` | 로그인 열쇠. 비밀번호가 아니라 아이디와 비밀번호로 만든 값이며, 남에게 보이면 안 된다 |
+| `blocked` | 1로 바꾸면 그 계정의 로그인을 막는다. 0으로 되돌리면 다시 된다 |
+| `memo` | 관리자 메모(서버는 쓰지 않는다) |
+| `created_at`, `created_ip` | 가입한 시각과 주소 |
+| `last_login_at`, `last_login_ip`, `last_device`, `login_count` | 마지막으로 PC가 켜진 시각, 주소, PC 이름과 켜진 횟수 |
+
+```sql
+SELECT login_id, blocked, memo, created_at, last_login_at, last_device, login_count FROM skylane_accounts ORDER BY created_at;
+UPDATE skylane_accounts SET blocked = 1, memo = '퇴사' WHERE login_id = 'alice';   -- 막기
+UPDATE skylane_accounts SET blocked = 0 WHERE login_id = 'alice';                 -- 풀기
+DELETE FROM skylane_accounts WHERE login_id = 'alice';                            -- 지우기
+```
+
+- 서버는 10초마다 표를 다시 읽는다. 막거나 지운 계정은 그 안에 서버와의 연결이 끊기고(서버가 대신 전달하던 연결도 끊긴다) 다시 로그인할 수 없다. 이미 PC끼리 직접 이어져 있는 연결은 서버가 끊지 못하고, 그 연결이 끝나면 다시 이어지지 않는다.
+- 계정은 손으로 만들 수 없다(로그인 열쇠는 프로그램이 아이디와 비밀번호로 만든다). 프로그램의 가입 화면에서 만든다.
+- 비밀번호를 잊은 계정은 지운 뒤 같은 아이디로 다시 가입하게 한다. 그 계정의 PC는 모두 새 비밀번호로 다시 로그인해야 한다.
+- DB에 닿지 않는 동안에도 로그인과 연결은 마지막으로 읽은 목록으로 계속된다. 새 가입만 받지 않는다(프로그램에는 "서버가 가입을 받아들이지 않았습니다"로 보인다). 서버가 알아서 다시 연결한다.
+- 시각은 DB 서버의 시간대로 적힌다. 주소는 서버에 보이는 주소라서, 서버 앞에 프록시가 있으면 프록시의 주소가 적힌다.
+- DB 연결은 암호화하지 않는다. 서버와 같은 내부망의 DB에만 쓴다.
+
 ## 직접 빌드하기
 
 ```bash

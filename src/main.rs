@@ -6,6 +6,9 @@ mod account;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod proto;
 mod server;
+// 계정을 MySQL에 두는 기능은 Linux 서버에만 있다.
+#[cfg(unix)]
+mod store_db;
 
 #[cfg(windows)]
 mod app;
