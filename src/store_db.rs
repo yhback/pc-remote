@@ -1,7 +1,8 @@
 //! 계정을 MySQL에 두고 관리한다(Linux 서버, 선택 사항).
 //!
 //! 환경변수 `DB_HOST`가 있으면 켜진다. 함께 읽는 것: `DB_PORT`(기본 3306), `DB_SCHEMA`(없으면 `DB_NAME`),
-//! `DB_USER`, `DB_PASSWORD`, `DB_SSL_MODE`(`SslMode`). `DB_HOST`가 없으면 지금까지처럼 계정 파일만 쓴다.
+//! `DB_USER`, `DB_PASSWORD`, `DB_SSL_MODE`(`SslMode`), `DB_TIME_ZONE`(표에 적는 시각의 시간대).
+//! `DB_HOST`가 없으면 지금까지처럼 계정 파일만 쓴다.
 //!
 //! 서버의 주 반복문은 DB를 기다리지 않는다(기다리는 동안 중계가 멈추기 때문이다). DB 일은 이 파일의 스레드가
 //! 하고 결과만 돌려준다.
@@ -57,6 +58,8 @@ pub struct DbConfig {
     user: String,
     password: Option<String>,
     ssl: SslMode,
+    /// `DB_TIME_ZONE`: 표에 적는 시각(가입, 마지막 로그인)의 시간대. `+09:00` 꼴. 없으면 DB 서버의 시간대 그대로다.
+    time_zone: Option<String>,
 }
 
 impl DbConfig {
@@ -76,7 +79,13 @@ impl DbConfig {
             Some("REQUIRED") => SslMode::Required,
             Some(other) => anyhow::bail!("DB_SSL_MODE는 DISABLED, PREFERRED, REQUIRED 가운데 하나여야 합니다: {other}"),
         };
-        Ok(Some(DbConfig { host, port, schema, user, password: get("DB_PASSWORD"), ssl }))
+        let time_zone = get("DB_TIME_ZONE");
+        if let Some(zone) = &time_zone {
+            if !valid_time_zone(zone) {
+                anyhow::bail!("DB_TIME_ZONE은 +09:00 같은 꼴이어야 합니다(-13:59부터 +14:00까지): {zone}");
+            }
+        }
+        Ok(Some(DbConfig { host, port, schema, user, password: get("DB_PASSWORD"), ssl, time_zone }))
     }
 
     /// 기록에 남길 접속 정보(비밀번호는 뺀다).
@@ -110,6 +119,21 @@ impl DbConfig {
             Err(e) => Err(e.into()),
         }
     }
+}
+
+/// `+09:00` 꼴이고 MySQL이 받는 범위(-13:59 ~ +14:00)인지 본다. 이 값은 SQL 문장에 그대로 들어가므로 꼴을 엄격히 본다.
+fn valid_time_zone(zone: &str) -> bool {
+    let b = zone.as_bytes();
+    if b.len() != 6 || (b[0] != b'+' && b[0] != b'-') || b[3] != b':' {
+        return false;
+    }
+    if !(b[1].is_ascii_digit() && b[2].is_ascii_digit() && b[4].is_ascii_digit() && b[5].is_ascii_digit()) {
+        return false;
+    }
+    let hours = u32::from(b[1] - b'0') * 10 + u32::from(b[2] - b'0');
+    let minutes = u32::from(b[4] - b'0') * 10 + u32::from(b[5] - b'0');
+    let limit: u32 = if b[0] == b'+' { 14 * 60 } else { 13 * 60 + 59 };
+    minutes < 60 && hours * 60 + minutes <= limit
 }
 
 /// 서버가 DB 스레드에 맡기는 일.
@@ -255,6 +279,11 @@ fn report(last: &mut String, message: String) {
 
 fn open(config: &DbConfig, file_accounts: &BTreeMap<String, String>, imported: &mut bool) -> Result<(Conn, bool)> {
     let (mut conn, encrypted) = config.connect()?;
+    if let Some(zone) = &config.time_zone {
+        // 이 연결의 NOW()와 CURRENT_TIMESTAMP(가입 시각, 마지막 로그인 시각)가 이 시간대의 시각이 된다.
+        let statement = format!("SET time_zone = '{zone}'");
+        conn.query_drop(statement.as_str()).context("DB_TIME_ZONE을 DB에 적용하지 못했습니다")?;
+    }
     if let Err(e) = conn.query_drop(TABLE) {
         // 표를 만들 권한이 없는 DB 계정이어도 표가 이미 있으면 쓸 수 있다.
         if count(&mut conn).is_err() {
