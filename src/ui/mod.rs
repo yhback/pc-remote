@@ -118,6 +118,8 @@ pub struct App {
     search: String,
     monitors: Vec<String>,
     autostart: bool,
+    /// UAC 창을 보통 화면에 띄우는가(원격에서 보인다). 이 PC 전체의 Windows 설정이라 켤 때와 바꿀 때만 읽는다.
+    uac_visible: bool,
     note: Option<String>,
     tray: Option<tray::Tray>,
     /// 알림 영역으로 바로 숨겨 시작하는 중이면 그 뒷정리(끝나면 None).
@@ -270,6 +272,7 @@ pub fn run(opts: UiOpts) -> Result<()> {
                 search: String::new(),
                 monitors: monitor_names(),
                 autostart: sys::autostart_enabled(),
+                uac_visible: !crate::uac::prompts_on_secure_desktop(),
                 note: None,
                 tray,
                 hidden_start,
@@ -429,6 +432,21 @@ impl App {
         if !on && sys::is_elevated() {
             self.note = Some("다음에 Skylane을 켤 때부터 일반 권한으로 실행돼요".into());
         }
+    }
+
+    /// '권한 확인(UAC) 창을 원격에서 보이기'를 바꾼다. 이 PC 전체의 Windows 설정이라 관리자 권한으로 실행 중이어야 한다.
+    /// 일반 권한일 때 따로 권한 확인을 띄우지 않는다: 그 창이 바로 원격에서 안 보이는 보안 데스크톱에 뜨기 때문이다.
+    fn set_uac_visible(&mut self, on: bool) {
+        if !sys::is_elevated() {
+            self.note =
+                Some("먼저 위의 '관리자 권한으로 실행'을 켜 주세요. 이 설정은 관리자 권한으로 실행 중일 때만 바꿀 수 있어요".into());
+            return;
+        }
+        if let Err(e) = crate::uac::set_prompts_on_secure_desktop(!on) {
+            self.note = Some(e.to_string());
+        }
+        // 실제로 바뀌었는지 다시 읽어 보여 준다.
+        self.uac_visible = !crate::uac::prompts_on_secure_desktop();
     }
 
     /// 새 버전을 제자리에 두었으면 이 프로그램을 정리하고 새 것을 켠 뒤 끝낸다.

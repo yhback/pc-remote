@@ -44,6 +44,8 @@ mod sas;
 #[cfg(windows)]
 mod screen;
 #[cfg(windows)]
+mod uac;
+#[cfg(windows)]
 mod ui;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod update;

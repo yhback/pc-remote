@@ -526,6 +526,8 @@ fn send_loop(
     let (mut stat_t, mut stat_frames, mut stat_bytes) = (Instant::now(), 0u32, 0usize);
     let mut meter = Meter::new();
     let mut capture_failing: Option<Instant> = None;
+    // 화면이 UAC 보안 데스크톱이나 잠금 화면이라 멈춘 까닭을 이번에 이미 알렸다(보통 화면으로 돌아오면 다시 알린다).
+    let mut told_blocked = false;
     let mut last_reopen: Option<Instant> = None;
 
     while !ctl.stopping() {
@@ -565,6 +567,8 @@ fn send_loop(
         if cur_gen != last_gen {
             last_gen = cur_gen;
             req.info = true;
+            // 새로 붙은 쪽에도 화면이 멈춘 까닭을 알린다.
+            told_blocked = false;
         }
         let new_size_ok = shared.lock().unwrap().peer.as_ref().is_some_and(|p| p.caps & proto::CAP_FEC != 0);
         if let Some(m) = req.drop {
@@ -658,15 +662,28 @@ fn send_loop(
             Ok(Grab::New) => {
                 dirty = true;
                 capture_failing = None;
+                told_blocked = false;
             }
-            Ok(Grab::Unchanged) => capture_failing = None,
+            Ok(Grab::Unchanged) => {
+                capture_failing = None;
+                told_blocked = false;
+            }
             Err(e) => {
                 // 잠금 화면, 권한 확인 화면, 해상도 변경 중에는 캡처가 잠깐 실패한다. 잠시 뒤 다시 시도한다.
                 let since = *capture_failing.get_or_insert_with(|| {
                     println!("화면 캡처 실패, 다시 시도합니다: {e:#}");
                     Instant::now()
                 });
-                if since.elapsed() > Duration::from_secs(30) {
+                if crate::uac::other_desktop_active() {
+                    // UAC 보안 데스크톱이나 잠금 화면: 그 화면이 닫힐 때까지 연결을 끊지 않고 기다린다(예전에는 30초 뒤 끊겼다).
+                    // 30초는 보통 화면으로 돌아온 뒤부터 센다. 원격에는 왜 멈췄는지 한 번 알린다.
+                    capture_failing = Some(Instant::now());
+                    if !told_blocked {
+                        told_blocked = true;
+                        println!("UAC 보안 데스크톱이나 잠금 화면이라 화면을 잡을 수 없어 기다립니다");
+                        notice(channel, crate::uac::blocked_notice());
+                    }
+                } else if since.elapsed() > Duration::from_secs(30) {
                     return Err(e.context("30초 동안 화면을 캡처하지 못했습니다"));
                 }
                 std::thread::sleep(Duration::from_millis(300));

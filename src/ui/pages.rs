@@ -811,6 +811,24 @@ impl App {
                 },
             );
             w::divider(ui, p);
+            let mut uac = app.uac_visible;
+            let uac_desc = match (app.uac_visible, elevated) {
+                (true, true) => {
+                    "UAC 창이 보통 화면에 떠서 다른 PC에서도 보고 누를 수 있어요. 끄면 Windows 기본(보안 데스크톱)으로 돌아가요"
+                }
+                (true, false) => "UAC 창이 보통 화면에 떠서 다른 PC에서도 보여요. 누르려면 위의 '관리자 권한으로 실행'도 켜 주세요",
+                (false, _) => {
+                    "켜면 UAC 창이 보안 데스크톱 대신 보통 화면에 떠서 다른 PC에서도 보고 누를 수 있어요. '예'를 눌러야 허락되는 것은 \
+                     그대로지만, 이 PC의 다른 프로그램도 그 창을 볼 수 있어 덜 안전해요. 이 PC 전체의 Windows 설정이라 관리자 권한으로 \
+                     실행 중일 때만 바꿀 수 있어요"
+                }
+            };
+            w::row(ui, p, "권한 확인(UAC) 창을 원격에서 보이기", uac_desc, |ui| {
+                if w::toggle(ui, p, &mut uac).changed() {
+                    app.set_uac_visible(uac);
+                }
+            });
+            w::divider(ui, p);
             w::row(
                 ui,
                 p,
@@ -1211,7 +1229,7 @@ impl App {
                 "아직 안 되는 것",
                 &[
                     "소리, 클립보드, 파일 전송, 상대 PC의 마우스 커서 모양.",
-                    "관리자 권한 창, 권한 확인(UAC) 화면, 잠금 화면 조작. Ctrl+Alt+Del.",
+                    "잠금 화면과 Ctrl+Alt+Del 화면 조작. 권한 확인(UAC) 창은 설정 > 일반에서 켜야 원격에서 보여요.",
                     "두 PC 사이의 실제 인터넷 연결은 아직 충분히 시험하지 못했어요.",
                 ],
             ),
