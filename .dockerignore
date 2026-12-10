@@ -1,0 +1,10 @@
+# 컨테이너 빌드에 필요 없는 것 (계정 파일과 로그인 정보는 절대 이미지에 넣지 않는다)
+.git
+target
+target-*
+dist
+tools
+skylane-server
+assets
+*.txt
+*.zip
