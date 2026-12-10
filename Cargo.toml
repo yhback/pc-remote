@@ -19,8 +19,8 @@ socket2 = "0.6.5"
 
 [target.'cfg(unix)'.dependencies]
 ctrlc = { version = "3.5.3", features = ["termination"] }
-# 계정을 MySQL에 두고 관리할 때 쓴다(서버 전용). TLS와 C 라이브러리 없이 Rust만으로 빌드되는 구성이다.
-mysql = { version = "28.0.4", default-features = false, features = ["minimal-rust"] }
+# 계정을 MySQL에 두고 관리할 때 쓴다(서버 전용). 암호화 연결(TLS)은 rustls + ring으로 해서 OpenSSL 없이 정적으로 빌드된다.
+mysql = { version = "28.0.4", default-features = false, features = ["minimal-rust", "rustls-tls-ring"] }
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "clipboard"] }

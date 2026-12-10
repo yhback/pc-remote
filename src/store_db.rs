@@ -1,7 +1,7 @@
 //! 계정을 MySQL에 두고 관리한다(Linux 서버, 선택 사항).
 //!
 //! 환경변수 `DB_HOST`가 있으면 켜진다. 함께 읽는 것: `DB_PORT`(기본 3306), `DB_SCHEMA`(없으면 `DB_NAME`),
-//! `DB_USER`, `DB_PASSWORD`. `DB_HOST`가 없으면 지금까지처럼 계정 파일만 쓴다.
+//! `DB_USER`, `DB_PASSWORD`, `DB_SSL_MODE`(`SslMode`). `DB_HOST`가 없으면 지금까지처럼 계정 파일만 쓴다.
 //!
 //! 서버의 주 반복문은 DB를 기다리지 않는다(기다리는 동안 중계가 멈추기 때문이다). DB 일은 이 파일의 스레드가
 //! 하고 결과만 돌려준다.
@@ -11,7 +11,7 @@
 
 use anyhow::{Context, Result, anyhow};
 use mysql::prelude::Queryable;
-use mysql::{Conn, OptsBuilder, params};
+use mysql::{Conn, OptsBuilder, SslOpts, params};
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -38,12 +38,25 @@ const TABLE: &str = "CREATE TABLE IF NOT EXISTS skylane_accounts (
     PRIMARY KEY (login_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Skylane 계정. 서버가 10초마다 다시 읽는다'";
 
+/// DB 연결을 암호화(TLS)할지. 환경변수 `DB_SSL_MODE`로 고른다(MySQL의 ssl-mode와 같은 이름).
+/// 어느 쪽이든 DB 서버의 인증서가 진짜인지는 확인하지 않는다: 같은 내부망의 DB에 쓰는 것을 전제로 한다.
+#[derive(Clone, Copy, PartialEq)]
+enum SslMode {
+    /// 암호화하지 않는다.
+    Disabled,
+    /// 기본값. 암호화해 보고, DB 서버가 TLS를 지원하지 않을 때만 평문으로 접속한다.
+    Preferred,
+    /// 반드시 암호화한다.
+    Required,
+}
+
 pub struct DbConfig {
     host: String,
     port: u16,
     schema: String,
     user: String,
     password: Option<String>,
+    ssl: SslMode,
 }
 
 impl DbConfig {
@@ -57,12 +70,45 @@ impl DbConfig {
         };
         let schema = get("DB_SCHEMA").or_else(|| get("DB_NAME")).context("DB_HOST를 주면 DB_SCHEMA(스키마 이름)도 필요합니다")?;
         let user = get("DB_USER").context("DB_HOST를 주면 DB_USER도 필요합니다")?;
-        Ok(Some(DbConfig { host, port, schema, user, password: get("DB_PASSWORD") }))
+        let ssl = match get("DB_SSL_MODE").map(|v| v.to_uppercase()).as_deref() {
+            None | Some("PREFERRED") => SslMode::Preferred,
+            Some("DISABLED") => SslMode::Disabled,
+            Some("REQUIRED") => SslMode::Required,
+            Some(other) => anyhow::bail!("DB_SSL_MODE는 DISABLED, PREFERRED, REQUIRED 가운데 하나여야 합니다: {other}"),
+        };
+        Ok(Some(DbConfig { host, port, schema, user, password: get("DB_PASSWORD"), ssl }))
     }
 
     /// 기록에 남길 접속 정보(비밀번호는 뺀다).
     fn describe(&self) -> String {
         format!("{}@{}:{}/{}", self.user, self.host, self.port, self.schema)
+    }
+
+    /// 접속한다. 두 번째 값은 연결이 암호화됐는지다.
+    fn connect(&self) -> Result<(Conn, bool)> {
+        let plain = || {
+            OptsBuilder::new()
+                .ip_or_hostname(Some(self.host.clone()))
+                .tcp_port(self.port)
+                .user(Some(self.user.clone()))
+                .pass(self.password.clone())
+                .db_name(Some(self.schema.clone()))
+                .prefer_socket(false)
+                .tcp_connect_timeout(Some(Duration::from_secs(5)))
+                .read_timeout(Some(Duration::from_secs(10)))
+                .write_timeout(Some(Duration::from_secs(10)))
+        };
+        if self.ssl == SslMode::Disabled {
+            return Ok((Conn::new(plain())?, false));
+        }
+        let tls = SslOpts::default().with_danger_accept_invalid_certs(true).with_danger_skip_domain_validation(true);
+        match Conn::new(plain().ssl_opts(Some(tls))) {
+            Ok(conn) => Ok((conn, true)),
+            Err(mysql::Error::DriverError(mysql::DriverError::TlsNotSupported)) if self.ssl == SslMode::Preferred => {
+                Ok((Conn::new(plain())?, false))
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 }
 
@@ -128,8 +174,8 @@ fn worker(config: DbConfig, file_accounts: BTreeMap<String, String>, jobs: Recei
         let mut failed = false;
         if conn.is_none() && Instant::now() >= next_try {
             match open(&config, &file_accounts, &mut imported) {
-                Ok(c) => {
-                    println!("DB에 연결했습니다: {}", config.describe());
+                Ok((c, encrypted)) => {
+                    println!("DB에 연결했습니다: {} ({})", config.describe(), if encrypted { "암호화된 연결" } else { "암호화하지 않은 연결" });
                     next_load = Instant::now();
                     conn = Some(c);
                 }
@@ -207,18 +253,8 @@ fn report(last: &mut String, message: String) {
     }
 }
 
-fn open(config: &DbConfig, file_accounts: &BTreeMap<String, String>, imported: &mut bool) -> Result<Conn> {
-    let opts = OptsBuilder::new()
-        .ip_or_hostname(Some(config.host.clone()))
-        .tcp_port(config.port)
-        .user(Some(config.user.clone()))
-        .pass(config.password.clone())
-        .db_name(Some(config.schema.clone()))
-        .prefer_socket(false)
-        .tcp_connect_timeout(Some(Duration::from_secs(5)))
-        .read_timeout(Some(Duration::from_secs(10)))
-        .write_timeout(Some(Duration::from_secs(10)));
-    let mut conn = Conn::new(opts)?;
+fn open(config: &DbConfig, file_accounts: &BTreeMap<String, String>, imported: &mut bool) -> Result<(Conn, bool)> {
+    let (mut conn, encrypted) = config.connect()?;
     if let Err(e) = conn.query_drop(TABLE) {
         // 표를 만들 권한이 없는 DB 계정이어도 표가 이미 있으면 쓸 수 있다.
         if count(&mut conn).is_err() {
@@ -232,7 +268,7 @@ fn open(config: &DbConfig, file_accounts: &BTreeMap<String, String>, imported: &
         }
         *imported = true;
     }
-    Ok(conn)
+    Ok((conn, encrypted))
 }
 
 fn count(conn: &mut Conn) -> Result<u64> {
