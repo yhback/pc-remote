@@ -71,6 +71,10 @@ pub struct Settings {
     pub server: String,
     /// 계정 서버로 쓸 때의 UDP 포트.
     pub server_port: u16,
+    /// 새 버전이 나오면 묻지 않고 받아서 바꾼 뒤 다시 켠다(원격 연결 중이면 끝날 때까지 기다린다). 끄면 알림만 띄운다.
+    pub auto_update: bool,
+    /// 자동 업데이트로 마지막에 받은 버전. 같은 버전을 켤 때마다 되풀이해 받지 않으려고 적어 둔다.
+    pub update_done: String,
 }
 
 impl Default for Settings {
@@ -107,6 +111,8 @@ impl Default for Settings {
             upload_dir: String::new(),
             server: String::new(),
             server_port: crate::account::DEFAULT_SERVER_PORT,
+            auto_update: true,
+            update_done: String::new(),
         }
     }
 }
@@ -182,6 +188,7 @@ mod tests {
     fn partial_file_falls_back_to_defaults() {
         let s: Settings = serde_json::from_str(r#"{"theme":"Dark","mbps":20}"#).unwrap();
         assert_eq!((s.theme, s.mbps, s.fps, s.close_to_tray), (ThemeChoice::Dark, 20, 60, true));
+        assert!(s.auto_update, "옛 설정 파일에 없던 자동 업데이트는 켜진 것으로 본다");
         assert!(serde_json::from_str::<Settings>("깨진 내용").is_err());
     }
 

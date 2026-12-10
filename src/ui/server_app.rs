@@ -287,25 +287,30 @@ impl ServerApp {
             ui.label(RichText::new("접속 주소").font(bold_font(14.0)).color(p.muted));
             w::card(ui, p, |ui| {
                 ui.spacing_mut().item_spacing.y = 10.0;
-                match crate::account::preset_server() {
-                    Some(addr) => {
-                        ui.horizontal(|ui| {
-                            Frame::new().fill(p.field).corner_radius(w::radius(10)).inner_margin(Margin::symmetric(12, 8)).show(
-                                ui,
-                                |ui| {
-                                    ui.label(RichText::new(&addr).font(egui::FontId::monospace(15.0)).color(p.text));
-                                },
-                            );
-                            if w::button_sized(ui, p, Kind::Secondary, "복사", true, vec2(0.0, 36.0)).clicked() {
-                                ui.ctx().copy_text(addr.clone());
-                            }
-                        });
-                    }
-                    None => w::muted(
+                let servers = crate::account::preset_servers();
+                if servers.is_empty() {
+                    w::muted(
                         ui,
                         p,
                         "이 폴더에 skylane-address.txt가 없어요. 일반 Skylane에 줄 서버 주소(공인 IP나 도메인)를 첫 줄에 적어 두세요.",
-                    ),
+                    );
+                }
+                // 주소를 `로컬=...`, `외부=...`처럼 여럿 적어 뒀으면 이름과 함께 모두 보여 준다.
+                for s in &servers {
+                    ui.horizontal(|ui| {
+                        if !s.name.is_empty() {
+                            ui.label(RichText::new(&s.name).font(bold_font(14.0)).color(p.muted));
+                        }
+                        Frame::new().fill(p.field).corner_radius(w::radius(10)).inner_margin(Margin::symmetric(12, 8)).show(
+                            ui,
+                            |ui| {
+                                ui.label(RichText::new(&s.addr).font(egui::FontId::monospace(15.0)).color(p.text));
+                            },
+                        );
+                        if w::button_sized(ui, p, Kind::Secondary, "복사", true, vec2(0.0, 36.0)).clicked() {
+                            ui.ctx().copy_text(s.addr.clone());
+                        }
+                    });
                 }
                 ui.add(
                     egui::Label::new(

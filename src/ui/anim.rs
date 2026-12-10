@@ -92,11 +92,14 @@ mod tests {
     fn frame(ctx: &Context, time: f64, f: impl FnOnce(&Context)) {
         let raw = egui::RawInput { time: Some(time), ..Default::default() };
         let mut f = Some(f);
-        let _ = ctx.run_ui(raw, |ui| {
+        let mut out = ctx.run_ui(raw, |ui| {
             if let Some(f) = f.take() {
                 f(ui.ctx());
             }
         });
+        // 화면에 실제로 그리지 않으므로 글꼴 그림은 받은 것으로 치고 비운다.
+        // 비우지 않고 버리면 디버그 빌드(`cargo test`)에서 egui가 멈춘다. 릴리스 빌드에서는 차이가 없다.
+        out.textures_delta.clear();
     }
 
     #[test]

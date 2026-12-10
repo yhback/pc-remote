@@ -48,6 +48,8 @@ pub struct State {
     /// 로그인하는 중이면 안내 문구.
     pub busy: Option<String>,
     pub login_error: Option<String>,
+    /// 설정에서 계정 서버를 바꾸다 실패했으면 그 까닭.
+    pub switch_error: Option<String>,
     pub devices: Vec<Device>,
     pub devices_at: Option<Instant>,
     pub list_error: Option<String>,
@@ -132,6 +134,7 @@ impl Core {
                 me: None,
                 busy: None,
                 login_error: None,
+                switch_error: None,
                 devices: Vec::new(),
                 devices_at: None,
                 list_error: None,
@@ -167,6 +170,7 @@ impl Core {
                 }),
                 busy: None,
                 login_error: None,
+                switch_error: None,
                 devices: vec![
                     Device { id: [1; 16], hosting: true, same_net: true, name: "거실 PC".into() },
                     Device { id: [2; 16], hosting: true, same_net: false, name: "사무실 PC".into() },
@@ -215,6 +219,11 @@ impl Core {
         *self.0.settings.lock().unwrap() = s;
     }
 
+    /// 마지막으로 쓴 서버 주소(로그인하거나 서버를 바꿀 때 여기서 저장한다).
+    pub fn server_setting(&self) -> String {
+        self.0.settings.lock().unwrap().server.clone()
+    }
+
     pub fn is_demo(&self) -> bool {
         self.0.demo
     }
@@ -253,11 +262,13 @@ impl Core {
     /// 저장된 로그인 정보가 있으면 그것으로 로그인한 상태로 시작한다(서버에는 목록을 받을 때 확인된다).
     pub fn restore_saved_login(&self) -> Option<(String, String)> {
         let cfg = account::load_config()?;
+        // 주소 파일을 고쳐 서버를 옮겼으면 저장된 옛 주소가 아니라 파일의 주소로 들어간다.
+        let server_text = account::server_for_saved_login(&cfg.server, &account::preset_servers());
         let (keys, server, device) =
-            (cfg.keys()?, crate::app::resolve_server(&cfg.server).ok()?, account::unhex::<16>(&cfg.device)?);
-        let me = Me { id: cfg.id.clone(), server_text: cfg.server.clone(), server, keys, device };
+            (cfg.keys()?, crate::app::resolve_server(&server_text).ok()?, account::unhex::<16>(&cfg.device)?);
+        let me = Me { id: cfg.id.clone(), server_text: server_text.clone(), server, keys, device };
         self.enter(me);
-        Some((cfg.server, cfg.id))
+        Some((server_text, cfg.id))
     }
 
     pub fn saved_login_hint() -> Option<(String, String)> {
@@ -266,21 +277,72 @@ impl Core {
     }
 
     fn enter(&self, me: Me) {
+        let share = self.settings().share_on_start;
+        self.enter_with(me, share);
+    }
+
+    /// 로그인한 상태로 들어간다. `share`이면 이 PC 공유도 켠다.
+    fn enter_with(&self, me: Me, share: bool) {
         *self.0.epoch.lock().unwrap() += 1;
         let epoch = self.epoch();
         self.with(|s| {
             s.me = Some(me.clone());
             s.busy = None;
             s.login_error = None;
+            s.switch_error = None;
             s.devices.clear();
             s.devices_at = None;
             s.list_error = None;
         });
         let m = me.clone();
         self.spawn("목록 갱신", move |core| core.poll_loop(epoch, m));
-        if self.settings().share_on_start {
+        if share {
             self.set_sharing(true);
         }
+    }
+
+    /// 로그인한 채로 계정 서버 주소만 바꾼다(같은 서버를 안쪽 주소와 바깥 주소로 오갈 때).
+    /// 열쇠는 아이디와 비밀번호에서만 나오므로 그대로 쓰고, 이 PC 식별값도 그대로라 목록에 두 번 보이지 않는다.
+    pub fn switch_server(&self, addr: &str) {
+        let text = addr.trim().to_string();
+        let Some(me) = self.state().me else { return };
+        if self.0.demo || text.is_empty() || text == me.server_text {
+            return;
+        }
+        self.with(|s| s.switch_error = None);
+        self.spawn("서버 바꾸기", move |core| {
+            let server = match crate::app::resolve_server(&text) {
+                Ok(a) => a,
+                Err(e) => {
+                    core.with(|s| s.switch_error = Some(format!("서버를 바꾸지 못했어요. {e:#}")));
+                    return;
+                }
+            };
+            // 주소를 찾는 사이 로그아웃했거나 다른 계정으로 들어갔으면 그만둔다.
+            let Some(now) = core.state().me.filter(|m| m.id == me.id) else { return };
+            if let Some(mut cfg) = account::load_config().filter(|c| c.id == now.id) {
+                cfg.server = text.clone();
+                if let Err(e) = account::save_config(&cfg) {
+                    println!("바꾼 서버 주소를 저장하지 못했습니다: {e:#}");
+                }
+            }
+            let mut st = core.settings();
+            st.server = text.clone();
+            st.save();
+            core.set_settings(st);
+            let sharing = core.state().host.is_some();
+            core.stop_sharing_now();
+            core.enter_with(Me { server_text: text, server, ..now }, false);
+            if sharing {
+                // 이전 공유가 화면과 소켓을 놓을 시간을 잠깐 준다.
+                std::thread::sleep(Duration::from_millis(400));
+                core.set_sharing(true);
+            }
+        });
+    }
+
+    pub fn clear_switch_error(&self) {
+        self.with(|s| s.switch_error = None);
     }
 
     pub fn login(&self, req: LoginReq) {
@@ -322,6 +384,7 @@ impl Core {
             s.conn_error = None;
             s.share_error = None;
             s.login_error = None;
+            s.switch_error = None;
         });
     }
 

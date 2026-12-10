@@ -141,8 +141,9 @@ fn login(opts: &AppOpts) -> Result<Login> {
     let name = opts.name.clone().unwrap_or_else(account::computer_name);
     if opts.id.is_none() && opts.server.is_none() {
         if let Some(cfg) = account::load_config() {
+            let server_text = account::server_for_saved_login(&cfg.server, &account::preset_servers());
             if let (Some(keys), Ok(server), Some(device)) =
-                (cfg.keys(), resolve_server(&cfg.server), account::unhex::<16>(&cfg.device))
+                (cfg.keys(), resolve_server(&server_text), account::unhex::<16>(&cfg.device))
             {
                 return Ok(Login { server, id: cfg.id, keys, device, name });
             }

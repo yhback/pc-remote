@@ -75,15 +75,71 @@ pub fn signup_psk() -> [u8; 32] {
     h.finalize().into()
 }
 
-/// 실행 파일 옆 `skylane-address.txt`에 적어 둔 서버 주소(첫 줄). 있으면 로그인 화면에서 주소를 묻지 않는다.
-pub fn preset_server() -> Option<String> {
+/// 주소 파일(`skylane-address.txt`)에 적어 둔 서버 하나.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerChoice {
+    /// `로컬=주소`처럼 적었을 때의 이름. 주소만 적은 옛 방식이면 빈 글자.
+    pub name: String,
+    pub addr: String,
+}
+
+/// 고를 수 있게 보여 주는 서버 수의 한도(로그인 화면의 고르는 막대에 들어갈 만큼).
+const MAX_SERVER_CHOICES: usize = 4;
+
+/// 주소 파일 내용을 읽는다. 빈 줄과 `#`으로 시작하는 줄은 건너뛴다.
+/// - `이름=주소` 줄이 있으면 그 줄들이 골라 쓸 수 있는 서버다(예: `로컬=192.168.0.10:47700`, `외부=my.server.com:47700`).
+/// - 없으면 예전처럼 첫 줄을 주소 하나로 쓴다. 이름 붙은 줄이 있으면 이름 없는 줄은 쓰지 않으므로,
+///   옛 버전도 읽을 수 있게 첫 줄에 주소만 한 번 더 적어 둬도 된다.
+pub fn parse_servers(text: &str) -> Vec<ServerChoice> {
+    let mut named: Vec<ServerChoice> = Vec::new();
+    let mut plain: Option<&str> = None;
+    let lines = text.lines().map(|l| l.trim().trim_start_matches('\u{feff}').trim());
+    for line in lines.filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let Some((name, addr)) = line.split_once('=') else {
+            plain = plain.or(Some(line));
+            continue;
+        };
+        let (name, addr) = (name.trim(), addr.trim());
+        if addr.is_empty() || named.len() >= MAX_SERVER_CHOICES || named.iter().any(|s| s.addr == addr) {
+            continue;
+        }
+        // 이름이 비었거나 깨졌으면(메모장에서 UTF-8이 아닌 방식으로 저장) 번호로 부른다.
+        let name = if name.is_empty() || name.contains('\u{fffd}') {
+            format!("서버 {}", named.len() + 1)
+        } else {
+            name.chars().take(12).collect()
+        };
+        if named.iter().all(|s| s.name != name) {
+            named.push(ServerChoice { name, addr: addr.to_string() });
+        }
+    }
+    match plain {
+        Some(addr) if named.is_empty() => vec![ServerChoice { name: String::new(), addr: addr.to_string() }],
+        _ => named,
+    }
+}
+
+/// 실행 파일 옆 `skylane-address.txt`에 적어 둔 서버들. 파일이 없거나 비어 있으면 빈 목록.
+/// 하나면 로그인 화면에서 주소를 묻지 않고, 둘 이상이면 그중에서 고르게 한다.
+pub fn preset_servers() -> Vec<ServerChoice> {
     let path = config_path().with_file_name("skylane-address.txt");
-    let raw = std::fs::read(path).ok()?;
-    let text = String::from_utf8_lossy(&raw);
-    text.lines()
-        .map(|l| l.trim().trim_start_matches('\u{feff}').trim())
-        .find(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(str::to_string)
+    std::fs::read(path).map(|raw| parse_servers(&String::from_utf8_lossy(&raw))).unwrap_or_default()
+}
+
+/// 주소 파일의 첫 서버 주소.
+pub fn preset_server() -> Option<String> {
+    preset_servers().into_iter().next().map(|s| s.addr)
+}
+
+/// 저장해 둔 로그인으로 들어갈 때 쓸 서버 주소.
+/// 주소 파일에 그 주소가 있으면 그대로 쓴다(지난번에 고른 서버). 파일은 있는데 그 주소가 없으면
+/// 서버를 옮겨 파일을 고친 것이므로 파일의 첫 주소를 쓴다. 파일이 없으면 저장된 주소 그대로다.
+/// 열쇠는 아이디와 비밀번호에서만 나오므로 주소가 바뀌어도 다시 로그인할 필요가 없다.
+pub fn server_for_saved_login(saved: &str, servers: &[ServerChoice]) -> String {
+    match servers.first() {
+        Some(first) if servers.iter().all(|s| s.addr != saved) => first.addr.clone(),
+        _ => saved.to_string(),
+    }
 }
 
 /// PC끼리 연결할 때 쓰는 사전 공유 키.
@@ -543,6 +599,29 @@ pub fn save_config(cfg: &Config) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn address_file_one_or_many() {
+        let c = |name: &str, addr: &str| ServerChoice { name: name.into(), addr: addr.into() };
+        // 옛 방식: 첫 줄이 주소 하나(BOM, 빈 줄, 주석은 건너뛴다).
+        assert_eq!(
+            parse_servers("\u{feff}# 서버\r\n\r\n my.server.com:47700 \r\n다음 줄\r\n"),
+            vec![c("", "my.server.com:47700")]
+        );
+        assert!(parse_servers("").is_empty() && parse_servers("# 주석만\n").is_empty());
+        // 이름을 붙이면 골라 쓴다. 옛 버전용으로 첫 줄에 주소만 적어 둔 것은 쓰지 않는다.
+        let two = parse_servers("192.168.0.10:47700\n로컬 = 192.168.0.10:47700\n외부=my.server.com:47700\n");
+        assert_eq!(two, vec![c("로컬", "192.168.0.10:47700"), c("외부", "my.server.com:47700")]);
+        // 같은 주소나 같은 이름을 또 적은 줄, 주소가 빈 줄은 버리고, 이름이 없으면 번호로 부른다.
+        let odd = parse_servers("=1.1.1.1\n로컬=1.1.1.1\n외부=\n서버 1=2.2.2.2\n밖=3.3.3.3\n");
+        assert_eq!(odd, vec![c("서버 1", "1.1.1.1"), c("밖", "3.3.3.3")]);
+        assert_eq!(parse_servers("a=1\nb=2\nc=3\nd=4\ne=5\n").len(), MAX_SERVER_CHOICES);
+
+        // 저장된 주소가 파일에 있으면 그대로(지난번에 고른 것), 없으면 파일의 첫 주소, 파일이 없으면 저장된 그대로.
+        assert_eq!(server_for_saved_login("my.server.com:47700", &two), "my.server.com:47700");
+        assert_eq!(server_for_saved_login("192.168.0.99:47700", &two), "192.168.0.10:47700");
+        assert_eq!(server_for_saved_login("192.168.0.99:47700", &[]), "192.168.0.99:47700");
+    }
 
     #[test]
     fn keys_depend_on_id_and_password() {

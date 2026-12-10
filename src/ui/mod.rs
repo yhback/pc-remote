@@ -60,8 +60,10 @@ struct LoginForm {
     password: String,
     password2: String,
     signup: bool,
-    /// 서버 주소를 실행 파일 옆 파일에 미리 적어 둬서 입력받지 않는다.
-    preset: bool,
+    /// 실행 파일 옆 주소 파일에 미리 적어 둔 서버들. 하나면 그 주소를 쓰고 입력받지 않으며, 둘 이상이면 고르게 한다.
+    servers: Vec<crate::account::ServerChoice>,
+    /// `servers`에서 고른 번호.
+    server_idx: usize,
     remember: bool,
     show_pw: bool,
 }
@@ -120,6 +122,8 @@ pub struct App {
     autostart: bool,
     /// UAC 창을 보통 화면에 띄우는가(원격에서 보인다). 이 PC 전체의 Windows 설정이라 켤 때와 바꿀 때만 읽는다.
     uac_visible: bool,
+    /// 묻지 않고 받기 시작한 새 버전(자동 업데이트). 다 받으면 원격 연결이 없을 때 다시 켠다.
+    update_auto: Option<String>,
     note: Option<String>,
     tray: Option<tray::Tray>,
     /// 알림 영역으로 바로 숨겨 시작하는 중이면 그 뒷정리(끝나면 None).
@@ -217,8 +221,7 @@ pub fn run(opts: UiOpts) -> Result<()> {
             }
             let mut login = LoginForm { remember: !opts.no_save, ..LoginForm::default() };
             login.server = opts.server.clone().unwrap_or_else(|| settings.server.clone());
-            let preset = crate::account::preset_server();
-            login.preset = preset.is_some();
+            login.servers = crate::account::preset_servers();
             login.id = opts.id.clone().unwrap_or_default();
             if let Some((server, id)) = Core::saved_login_hint() {
                 if login.server.is_empty() {
@@ -228,8 +231,10 @@ pub fn run(opts: UiOpts) -> Result<()> {
                     login.id = id;
                 }
             }
-            if let Some(addr) = preset {
-                login.server = addr;
+            // 주소 파일이 있으면 거기 적힌 주소만 쓴다: 지난번에 쓴 주소가 그 안에 있으면 그것, 없으면 첫 주소.
+            if !login.servers.is_empty() {
+                login.server_idx = login.servers.iter().position(|s| s.addr == login.server).unwrap_or(0);
+                login.server = login.servers[login.server_idx].addr.clone();
             }
             if let Some(pw) = &opts.password {
                 login.password = pw.clone();
@@ -273,6 +278,7 @@ pub fn run(opts: UiOpts) -> Result<()> {
                 monitors: monitor_names(),
                 autostart: sys::autostart_enabled(),
                 uac_visible: !crate::uac::prompts_on_secure_desktop(),
+                update_auto: None,
                 note: None,
                 tray,
                 hidden_start,
@@ -388,6 +394,13 @@ impl App {
         if self.core.is_demo() {
             return;
         }
+        // 로그인하거나 서버를 바꿀 때 백그라운드 작업이 저장한 서버 주소를 화면 쪽 설정에도 맞춘다.
+        // 안 맞추면 다음에 다른 설정을 저장할 때 옛 주소로 되돌아간다.
+        let server = self.core.server_setting();
+        if self.saved.server != server {
+            self.settings.server = server.clone();
+            self.saved.server = server;
+        }
         if self.settings != self.saved {
             // 열려 있는 원격 화면 창이 바뀐 단축키를 바로 쓰게 알린다.
             if self.settings.hotkeys != self.saved.hotkeys {
@@ -404,6 +417,15 @@ impl App {
             self.core.set_settings(self.settings.clone());
             self.saved = self.settings.clone();
         }
+    }
+
+    /// 주소 파일에 적어 둔 서버 중 `idx`번째로 계정 서버를 바꾼다(로그인은 그대로).
+    fn switch_server(&mut self, idx: usize) {
+        let Some(addr) = self.login.servers.get(idx).map(|s| s.addr.clone()) else { return };
+        // 로그아웃하면 뜨는 로그인 화면도 같은 서버를 고른 채로 둔다.
+        self.login.server_idx = idx;
+        self.login.server = addr.clone();
+        self.core.switch_server(&addr);
     }
 
     /// '관리자 권한으로 실행'을 바꾼다. 켤 때 지금 일반 권한이면 관리자 권한으로 다시 켠다(이 프로그램은 끝난다).
@@ -449,16 +471,57 @@ impl App {
         self.uac_visible = !crate::uac::prompts_on_secure_desktop();
     }
 
-    /// 새 버전을 제자리에 두었으면 이 프로그램을 정리하고 새 것을 켠 뒤 끝낸다.
-    fn finish_update(&mut self) {
+    /// 지금 다시 켜도 끊길 원격 연결이 없고, 로그인 화면에 넣던 것도 없는가(자동 업데이트를 해도 되는 때).
+    fn idle_for_update(&self, st: &State) -> bool {
+        let remote = st.sharing() == Sharing::InUse || !matches!(st.conn, Conn::Idle);
+        let typing = !st.logged_in() && (st.busy.is_some() || !self.login.password.is_empty());
+        !remote && !typing
+    }
+
+    /// 자동 업데이트: 새 버전이 있으면 누르지 않아도 받기 시작한다(원격 연결 중이면 끝날 때까지 기다린다).
+    /// 다 받으면 `finish_update`가 다시 켠다. 창이 숨겨져 있어도(알림 영역) 돈다.
+    fn auto_update_step(&mut self, ctx: &egui::Context, st: &State) {
+        use crate::update::Status;
+        match crate::update::status() {
+            Status::Available(l) => {
+                let (on, idle) = (self.settings.auto_update, self.idle_for_update(st));
+                if crate::update::auto_install_ok(on, idle, &l.version, &self.settings.update_done) {
+                    self.update_auto = Some(l.version.clone());
+                    let ctx = ctx.clone();
+                    crate::update::install(l, move || ctx.request_repaint());
+                } else if on && !idle {
+                    // 연결이 끝났는지 조금 뒤 다시 본다.
+                    ctx.request_repaint_after(Duration::from_secs(5));
+                }
+            }
+            // 받지 못했거나 '나중에'로 닫았으면 자동으로 하던 일은 잊는다(다음 확인 때 다시 한다).
+            Status::None | Status::Failed(_) => self.update_auto = None,
+            _ => {}
+        }
+    }
+
+    /// 새 버전을 제자리에 두었으면 새 것을 켜고 이 프로그램을 정리한 뒤 끝낸다.
+    fn finish_update(&mut self, ctx: &egui::Context, st: &State) {
         let crate::update::Status::Ready(exe) = crate::update::status() else { return };
+        if let Some(v) = &self.update_auto {
+            // 묻지 않고 받은 업데이트는 원격 연결이 끝난 뒤에 다시 켠다(새 실행 파일은 이미 제자리에 있다).
+            if !self.idle_for_update(st) {
+                ctx.request_repaint_after(Duration::from_secs(5));
+                return;
+            }
+            // 같은 버전을 켤 때마다 되풀이해 받지 않게 적어 둔다.
+            self.settings.update_done = v.clone();
+        }
         self.persist_settings();
-        self.core.shutdown();
         // 창이 숨겨져 있었으면(알림 영역) 새 것도 숨겨서 켠다.
         let hidden = sys::find_main_window().is_some_and(|h| unsafe { !windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(h).as_bool() });
+        // 새 것을 먼저 켠다(이 프로그램이 끝나기를 기다렸다 자리를 잡는다). 켜지 못하면 옛 실행 파일로 되돌리고 계속 돈다.
         if let Err(e) = crate::update::relaunch(&exe, hidden) {
-            crate::diag::log(&format!("{e:#}"));
+            crate::update::undo_install(&exe, &format!("{e:#}"));
+            self.update_auto = None;
+            return;
         }
+        self.core.shutdown();
         crate::diag::clean_exit();
         std::process::exit(0);
     }
@@ -524,14 +587,15 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.finish_update();
+        let st = self.core.state();
+        self.auto_update_step(_ctx, &st);
+        self.finish_update(_ctx, &st);
         if let Some(h) = &mut self.hidden_start {
             let (core, ctx) = (self.core.clone(), _ctx.clone());
             if !h.step(&mut self.tray, || tray::create(core, ctx), _ctx) {
                 self.hidden_start = None;
             }
         }
-        let st = self.core.state();
         if let Some(t) = &mut self.tray {
             t.sync(st.host.is_some(), st.logged_in());
         }
@@ -562,7 +626,7 @@ impl eframe::App for App {
             self.settings.upload_dir = v.upload_dir;
         }
         self.handle_close(&ctx);
-        self.finish_update();
+        self.finish_update(&ctx, &st);
         self.track_host(&st);
         self.auto_connect_step(&st);
         self.live_shot_step(&ctx, &st);

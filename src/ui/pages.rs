@@ -66,18 +66,35 @@ impl App {
                         let signup = self.login.signup;
                         let mut submit = false;
                         ui.add_enabled_ui(!busy, |ui| {
-                            if self.login.preset {
-                                w::muted(ui, p, &format!("서버: {}", self.login.server));
-                            } else {
-                                let r = w::text_field(
-                                    ui,
-                                    p,
-                                    "서버 주소",
-                                    "예: 1.2.3.4 또는 my.server.com",
-                                    &mut self.login.server,
-                                    false,
-                                );
-                                submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            match self.login.servers.len() {
+                                0 => {
+                                    let r = w::text_field(
+                                        ui,
+                                        p,
+                                        "서버 주소",
+                                        "예: 1.2.3.4 또는 my.server.com",
+                                        &mut self.login.server,
+                                        false,
+                                    );
+                                    submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                }
+                                1 => w::muted(ui, p, &format!("서버: {}", self.login.server)),
+                                _ => {
+                                    // 주소 파일에 서버를 여럿 적어 뒀으면(예: 로컬, 외부) 그중에서 고른다.
+                                    ui.label(RichText::new("서버").font(bold_font(13.5)).color(p.muted));
+                                    let names: Vec<String> = self.login.servers.iter().map(|s| s.name.clone()).collect();
+                                    let labels: Vec<&str> = names.iter().map(String::as_str).collect();
+                                    ui.horizontal(|ui| {
+                                        if w::segmented(ui, p, &mut self.login.server_idx, &labels) {
+                                            self.login.server = self.login.servers[self.login.server_idx].addr.clone();
+                                            self.core.clear_login_error();
+                                        }
+                                        ui.add(
+                                            egui::Label::new(RichText::new(&self.login.server).size(13.5).color(p.muted))
+                                                .truncate(),
+                                        );
+                                    });
+                                }
                             }
                             ui.add_space(4.0);
                             let r = w::text_field(ui, p, "아이디", "영문, 숫자 (3자 이상)", &mut self.login.id, false);
@@ -319,7 +336,15 @@ impl App {
     /// 새 버전 알림 막대(연결이 있으면 끊긴다고 덧붙인다).
     fn update_notice(&mut self, ui: &mut Ui, p: &Palette, st: &State) {
         let busy = st.sharing() == Sharing::InUse || matches!(st.conn, Conn::Connected { .. });
-        update_banner(ui, p, if busy { " 지금 연결이 있어서, 업데이트하면 잠깐 끊겼다가 다시 켜져요." } else { "" });
+        // 자동 업데이트가 연결이 끝나기를 기다리는 중인가(방금 받은 버전이 또 나온 경우는 자동으로 하지 않는다).
+        let waiting = self.settings.auto_update
+            && matches!(crate::update::status(), crate::update::Status::Available(l) if l.version != self.settings.update_done);
+        let warn = match (busy, waiting) {
+            (true, true) => " 연결이 끝나면 알아서 업데이트해요. 지금 누르면 연결이 잠깐 끊겼다가 다시 켜져요.",
+            (true, false) => " 지금 연결이 있어서, 업데이트하면 잠깐 끊겼다가 다시 켜져요.",
+            (false, _) => "",
+        };
+        update_banner(ui, p, warn);
     }
 
     /// 오류와 안내 막대.
@@ -793,6 +818,16 @@ impl App {
                 },
             );
             w::divider(ui, p);
+            w::row(
+                ui,
+                p,
+                "새 버전 자동 업데이트",
+                "켤 때와 6시간마다 새 버전을 확인해서, 있으면 알아서 받아 바꾸고 다시 켜요. 원격 연결 중이면 끝난 뒤에 해요. 끄면 알림만 띄워요",
+                |ui| {
+                    w::toggle(ui, p, &mut app.settings.auto_update);
+                },
+            );
+            w::divider(ui, p);
             let mut admin = app.settings.run_as_admin;
             let elevated = sys::is_elevated();
             w::row(
@@ -872,6 +907,34 @@ impl App {
                 w::row(ui, p, "아이디", &format!("서버: {}", me.server_text), |ui| {
                     ui.label(RichText::new(&me.id).font(bold_font(15.0)).color(p.text));
                 });
+                // 주소 파일에 서버를 여럿 적어 뒀으면(예: 로컬, 외부) 로그인한 채로 바꿔 쓴다.
+                let now = app.login.servers.iter().position(|s| s.addr == me.server_text);
+                if let (Some(mut idx), true) = (now, app.login.servers.len() >= 2) {
+                    w::divider(ui, p);
+                    let names: Vec<String> = app.login.servers.iter().map(|s| s.name.clone()).collect();
+                    let labels: Vec<&str> = names.iter().map(String::as_str).collect();
+                    let mut picked = None;
+                    w::row(
+                        ui,
+                        p,
+                        "계정 서버",
+                        "서버와 같은 네트워크에 있을 때와 밖에 있을 때 쓰는 주소를 골라요. 다시 로그인하지 않아도 되고, 이 PC 공유는 잠깐 꺼졌다 켜져요",
+                        |ui| {
+                            if w::segmented(ui, p, &mut idx, &labels) {
+                                picked = Some(idx);
+                            }
+                        },
+                    );
+                    if let Some(i) = picked {
+                        app.switch_server(i);
+                    }
+                    if let Some(err) = &st.switch_error {
+                        ui.add_space(6.0);
+                        if w::banner(ui, p, p.danger, p.danger_soft, err, true) {
+                            app.core.clear_switch_error();
+                        }
+                    }
+                }
             }
             w::divider(ui, p);
             w::row(

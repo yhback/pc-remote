@@ -6,6 +6,7 @@
 //! - Windows(일반 앱, 서버 앱): 화면 위에 알림을 띄우고, 사용자가 '업데이트'를 누르면 새 exe를 실행 파일 옆에 받아
 //!   SHA-256을 맞춰 보고, 지금 실행 파일을 `<이름>-old.exe`로 옮긴 뒤(실행 중인 exe도 이름은 바꿀 수 있다) 새 exe를
 //!   그 자리에 두고 다시 켠다. 옛 파일은 다음에 켤 때 지운다.
+//!   일반 앱은 설정의 '자동 업데이트'(기본 켜짐)가 켜져 있으면 누르지 않아도 원격 연결이 없을 때 알아서 그렇게 한다.
 //! - Linux 서버(`--auto-update`): 화면이 없으므로 스스로 받아 지문을 맞춰 보고 실행 파일을 바꾼 뒤, 서버를 멈추고
 //!   같은 인자로 자기 자신을 다시 실행한다(같은 프로세스 번호라 터미널, systemd 어느 쪽에서 켰든 그대로 이어진다).
 //!
@@ -22,6 +23,29 @@ const REPO: &str = "yhback/pc-remote";
 
 /// 확인 간격.
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
+
+/// 확인하지 못했을 때(Windows를 켠 직후라 인터넷이 아직 안 되는 등) 다시 해 보기까지 기다리는 시간.
+/// 차례로 쓰고, 다 쓰면 평소 간격으로 돌아간다.
+#[cfg_attr(not(windows), allow(dead_code))]
+const RETRY_AFTER: [Duration; 3] = [Duration::from_secs(60), Duration::from_secs(5 * 60), Duration::from_secs(30 * 60)];
+
+/// 확인에 `fails`번 이어서 실패한 뒤 다음 확인까지 기다릴 시간(0이면 방금 성공).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn next_check_after(fails: usize) -> Duration {
+    match fails {
+        0 => CHECK_EVERY,
+        n => RETRY_AFTER.get(n - 1).copied().unwrap_or(CHECK_EVERY),
+    }
+}
+
+/// 새 버전 `latest`를 사용자에게 묻지 않고 바로 받을 것인가.
+/// `enabled`: 설정의 자동 업데이트. `idle`: 원격 연결이 없다(받고 나서 다시 켜면 연결이 끊기므로).
+/// `done`: 자동 업데이트로 마지막에 받은 버전. 방금 받은 버전을 또 받으라고 나오면(릴리스의 버전 표시가 잘못된 경우 등)
+/// 켤 때마다 되풀이하지 않고 알림만 띄운다.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn auto_install_ok(enabled: bool, idle: bool, latest: &str, done: &str) -> bool {
+    enabled && idle && latest.trim() != done.trim()
+}
 
 /// 이 판이 받을 릴리스 파일 이름.
 pub fn asset_name() -> &'static str {
@@ -171,27 +195,34 @@ pub fn check() -> Result<Option<Latest>> {
     Ok(is_newer(&latest.version, env!("CARGO_PKG_VERSION")).then_some(latest))
 }
 
-/// 켜질 때 한 번(10초 뒤), 그 뒤 6시간마다 확인한다. 새 버전을 찾으면 상태를 `Available`로 두고 `changed`를 부른다.
+/// 켜질 때 한 번(3초 뒤), 그 뒤 6시간마다 확인한다. 새 버전을 찾으면 상태를 `Available`로 두고 `changed`를 부른다.
+/// 확인하지 못하면 6시간을 기다리지 않고 1분, 5분, 30분 뒤에 다시 해 본다.
 #[cfg(windows)]
 pub fn start_checker(changed: impl Fn() + Send + 'static) {
     let _ = std::thread::Builder::new().name("skylane-update-check".into()).spawn(move || {
-        // 시작 직후의 바쁜 때(로그인, 공유 시작)를 피한다.
-        std::thread::sleep(Duration::from_secs(10));
+        // 켜자마자 확인한다: 자동 업데이트로 다시 켜지는 일은 다른 PC가 붙기 전에 끝나는 편이 낫다.
+        std::thread::sleep(Duration::from_secs(3));
+        let mut fails = 0;
         loop {
             match check() {
-                Ok(Some(l)) => {
-                    let busy = matches!(status(), Status::Installing(_) | Status::Ready(_));
-                    if !busy && status() != Status::Available(l.clone()) {
-                        log(&format!("새 버전 있음: {} (지금 {})", l.version, env!("CARGO_PKG_VERSION")));
-                        set_status(Status::Available(l));
-                        changed();
+                Ok(found) => {
+                    fails = 0;
+                    if let Some(l) = found {
+                        let busy = matches!(status(), Status::Installing(_) | Status::Ready(_));
+                        if !busy && status() != Status::Available(l.clone()) {
+                            log(&format!("새 버전 있음: {} (지금 {})", l.version, env!("CARGO_PKG_VERSION")));
+                            set_status(Status::Available(l));
+                            changed();
+                        }
                     }
                 }
-                Ok(None) => {}
-                // 확인 실패(인터넷 없음 등)는 화면에 띄우지 않는다. 다음에 다시 확인한다.
-                Err(e) => log(&format!("업데이트 확인 실패: {e:#}")),
+                // 확인 실패(인터넷 없음 등)는 화면에 띄우지 않는다. 조금 뒤 다시 확인한다.
+                Err(e) => {
+                    fails += 1;
+                    log(&format!("업데이트 확인 실패({fails}번째): {e:#}"));
+                }
             }
-            std::thread::sleep(CHECK_EVERY);
+            std::thread::sleep(next_check_after(fails));
         }
     });
 }
@@ -298,6 +329,26 @@ pub fn relaunch(exe: &Path, minimized: bool) -> Result<()> {
     cmd.spawn().map(|_| ()).map_err(|e| anyhow!("새 버전을 켜지 못했어요: {e}"))
 }
 
+/// Windows: 제자리에 둔 새 exe를 켜지 못했을 때, 옮겨 둔 옛 exe를 제자리로 되돌리고 실패로 알린다.
+/// 이 프로그램은 옛 exe로 돌고 있으므로 그대로 계속 쓸 수 있다(사람이 없는 PC가 업데이트하다 꺼진 채로 남지 않게).
+#[cfg(windows)]
+pub fn undo_install(exe: &Path, why: &str) {
+    let (new, old) = side_paths(exe);
+    if old.exists() {
+        let _ = std::fs::remove_file(&new);
+        // 새 exe가 지워졌거나(백신 등) 자리를 비켜 줘야 옛 exe를 되돌릴 수 있다.
+        if !exe.exists() || std::fs::rename(exe, &new).is_ok() {
+            if std::fs::rename(&old, exe).is_ok() {
+                let _ = std::fs::remove_file(&new);
+            } else {
+                let _ = std::fs::rename(&new, exe);
+            }
+        }
+    }
+    log(&format!("업데이트 되돌림: {why}"));
+    set_status(Status::Failed(why.to_string()));
+}
+
 /// 지난 업데이트에서 옮겨 둔 옛 실행 파일과, 받다 만 파일을 지운다(켜질 때 부른다).
 pub fn cleanup() {
     if let Ok(exe) = std::env::current_exe() {
@@ -371,6 +422,58 @@ mod tests {
         assert!(!is_newer("0.2.21", "0.2.21"));
         assert!(!is_newer("0.2.20", "0.2.21"));
         assert!(!is_newer("0.2.9", "0.2.10"), "숫자로 비교한다");
+    }
+
+    #[test]
+    fn auto_install_only_when_enabled_idle_and_not_repeated() {
+        assert!(auto_install_ok(true, true, "0.2.26", "0.2.25"));
+        assert!(auto_install_ok(true, true, "0.2.26", ""));
+        assert!(!auto_install_ok(false, true, "0.2.26", ""), "설정에서 껐다");
+        assert!(!auto_install_ok(true, false, "0.2.26", ""), "원격 연결 중에는 기다린다");
+        assert!(!auto_install_ok(true, true, "0.2.26", "0.2.26"), "방금 받은 버전을 또 받지 않는다");
+    }
+
+    #[test]
+    fn failed_checks_retry_sooner_then_fall_back() {
+        assert_eq!(next_check_after(0), CHECK_EVERY);
+        assert_eq!(next_check_after(1), Duration::from_secs(60));
+        assert_eq!(next_check_after(3), Duration::from_secs(30 * 60));
+        assert_eq!(next_check_after(4), CHECK_EVERY);
+        assert_eq!(next_check_after(100), CHECK_EVERY);
+    }
+
+    /// 실제 릴리스에서 받아 바꿔 끼우는 길 전체를 임시 폴더에서 해 본다(인터넷이 필요해 평소에는 건너뛴다).
+    /// `cargo test update_from_real_release -- --ignored`
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn update_from_real_release() {
+        let dir = std::env::temp_dir().join(format!("skylane-update-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("skylane.exe");
+        std::fs::write(&exe, b"old exe").unwrap();
+        let url = format!("https://github.com/{REPO}/releases/latest/download/latest.json");
+        let latest = parse_latest(&fetch(&url, None, 30).unwrap(), "skylane.exe").unwrap();
+        let (new, old) = side_paths(&exe);
+
+        // 받아서 지문을 맞춰 보고 제자리에 둔다. 옛 것은 옆에 남는다.
+        assert_eq!(install_now(&latest, &exe).unwrap(), exe);
+        assert_eq!(sha256_hex(&exe).unwrap(), latest.sha256);
+        assert_eq!(std::fs::read(&old).unwrap(), b"old exe");
+        assert!(!new.exists());
+
+        // 새 것을 켜지 못했을 때: 옛 것을 되돌린다.
+        undo_install(&exe, "시험");
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old exe");
+        assert!(!new.exists() && !old.exists());
+        assert_eq!(status(), Status::Failed("시험".into()));
+
+        // 지문이 다르면 바꾸지 않는다.
+        let wrong = Latest { version: latest.version.clone(), sha256: "0".repeat(64) };
+        assert!(install_now(&wrong, &exe).is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old exe");
+        assert!(!new.exists() && !old.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
