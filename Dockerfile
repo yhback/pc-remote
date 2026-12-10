@@ -11,11 +11,9 @@ WORKDIR /src
 ENV CARGO_BUILD_JOBS=2
 # 의존 라이브러리만 먼저 빌드해 둔다. 소스만 바뀐 배포는 이 단계를 다시 하지 않아 빨리 끝난다.
 COPY Cargo.toml Cargo.lock build.rs ./
-RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --release && rm -rf src
-# (임시) 새 의존 라이브러리가 더해진 Cargo.lock을 빌드 기록으로 꺼낸다. 꺼내서 저장소에 넣은 뒤 이 줄을 지우고 --locked를 되돌린다.
-RUN sha256sum Cargo.lock && gzip -9c Cargo.lock | base64 | awk '{printf "YHLOCK %04d %s\n", NR, $0}' && echo YHLOCK-END
+RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --release --locked && rm -rf src
 COPY src src
-RUN touch src/main.rs && cargo build --release && cp target/release/skylane /skylane-server
+RUN touch src/main.rs && cargo build --release --locked && cp target/release/skylane /skylane-server
 
 FROM alpine:3
 # 관리자(root)가 아닌 계정으로 실행한다.
