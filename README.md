@@ -229,6 +229,18 @@ cargo test --release -- --ignored autostart                # 시작 프로그램
 cargo test --release -- --ignored server_login_share       # 서버, 가입, 로그인, 공유, 목록을 실제 소켓으로 시험(UDP 47791)
 ```
 
+Visual Studio 빌드 도구를 설치할 수 없으면 GNU 툴체인으로도 빌드된다(관리자 권한 없이 설치할 수 있다). rustup에서
+`stable-x86_64-pc-windows-gnu`를 받고, MinGW-w64(gcc. WinLibs 배포판에는 nasm도 들어 있다)의 `bin`을 PATH에 넣은 뒤
+위 명령을 그대로 쓴다(툴체인이 여럿이면 `cargo +stable-x86_64-pc-windows-gnu build --release`. exe 약 29MB).
+릴리스에 올라가는 exe는 MSVC로 빌드한 것이다.
+이렇게 만든 exe는 그대로는 MinGW의 `libstdc++-6.dll`이 있어야 켜진다. exe 하나만 복사해 쓰려면 MinGW의 `lib/libstdc++.a`만
+따로 복사해 둔 폴더를 링커가 먼저 찾아보게 한다. PC마다 경로가 다르므로 사용자 cargo 설정(`%USERPROFILE%\.cargo\config.toml`)에 적는다:
+
+```
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "target-feature=+crt-static", "-L", "native=C:/libstdc++.a만/둔/폴더"]
+```
+
 화면 모양 확인(네트워크 없이 예시 데이터로 다크/라이트 각 화면을 PNG로 저장하고 끝낸다):
 
 ```
